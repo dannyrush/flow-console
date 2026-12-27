@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::ble_sync::{output_for_bus, send};
+use crate::model::channels::{FourBandEQ, NineBandEQ};
 use crate::model::flow8::{FLOW8Controller, SNAPSHOT_COUNT};
 use crate::model::library::{Entry, Library};
 use crate::model::message::InterfaceMessage;
@@ -46,6 +47,8 @@ pub enum Confirm {
     LibraryLoad(PathBuf),
     LibraryDelete(PathBuf),
     OutputLevel(u8),
+    PeqReset(u8),
+    GeqReset(u8),
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +67,12 @@ pub enum Extra {
     NameSave(u8),
     PeqFreq(u8, usize, u8),
     PeqQ(u8, usize, u8),
+    /// Frequency and width of a band of MAIN, MON1 or MON2.
+    GeqFreq(u8, usize, u8),
+    GeqQ(u8, usize, u8),
+    /// All bands of a channel or an output back to where they start.
+    PeqReset(u8),
+    GeqReset(u8),
     Phones(u8),
     DeviceEdit(String),
     DeviceSave,
@@ -383,12 +392,41 @@ pub fn update(c: &mut FLOW8Controller, message: Extra) {
         }
         Extra::PeqFreq(ch, band, position) => {
             let hz = &mut c.channels[ch as usize].four_band_eq.freqs[band];
-            *hz = proto::peq_turned(band, *hz, position);
+            *hz = proto::freq_turned(proto::PEQ_RANGES[band], *hz, position);
             send_peq(c, ch, band);
         }
         Extra::PeqQ(ch, band, q) => {
             c.channels[ch as usize].four_band_eq.qs[band] = q;
             send_peq(c, ch, band);
+        }
+        Extra::GeqFreq(bus, band, position) => {
+            if let Some((freqs, _)) = &mut c.extras.geq[bus as usize] {
+                freqs[band] = proto::freq_turned(proto::GEQ_RANGES[band], freqs[band], position);
+                send_geq(c, bus, band);
+            }
+        }
+        Extra::GeqQ(bus, band, q) => {
+            if let Some((_, qs)) = &mut c.extras.geq[bus as usize] {
+                qs[band] = q;
+                send_geq(c, bus, band);
+            }
+        }
+        Extra::PeqReset(ch) => {
+            if can_edit(c) && c.extras.confirm(Confirm::PeqReset(ch)) {
+                let flat = FourBandEQ::default();
+                let eq = &mut c.channels[ch as usize].four_band_eq;
+                (eq.freqs, eq.qs) = (flat.freqs, flat.qs);
+                (eq.low, eq.low_mid, eq.hi_mid, eq.hi) = (flat.low, flat.low_mid, flat.hi_mid, flat.hi);
+                (0..4).for_each(|band| send_peq(c, ch, band));
+            }
+        }
+        Extra::GeqReset(bus) => {
+            let known = c.extras.geq[bus as usize].is_some();
+            if known && can_edit(c) && c.extras.confirm(Confirm::GeqReset(bus)) {
+                c.extras.geq[bus as usize] = Some((proto::GEQ_FREQS, [proto::GEQ_Q; 9]));
+                c.buses[bus as usize].nine_band_eq = NineBandEQ { bands_synced: [true; 9], ..Default::default() };
+                (0..9).for_each(|band| send_geq(c, bus, band));
+            }
         }
         Extra::Phones(cc) => {
             let packet = crate::ble_sync::phones(c, cc);
@@ -598,6 +636,13 @@ fn send_peq(c: &mut FLOW8Controller, ch: u8, band: usize) {
     let gain = [eq.low, eq.low_mid, eq.hi_mid, eq.hi][band];
     let packet = crate::ble_sync::peq(c, ch, band as u8, gain);
     deliver(c, packet);
+}
+
+fn send_geq(c: &mut FLOW8Controller, bus: u8, band: usize) {
+    let gain = c.buses[bus as usize].nine_band_eq.gains()[band];
+    if let Some(packet) = crate::ble_sync::geq(c, bus, band as u8, gain) {
+        deliver(c, packet);
+    }
 }
 
 fn save_snapshot(c: &mut FLOW8Controller) {

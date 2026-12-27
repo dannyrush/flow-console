@@ -3,7 +3,7 @@
 //! scale and meter) and the selected bus master on the right.
 
 use super::icons::{icon, Icon};
-use super::controls::{fader, pan_wedge, steady_fader, MeterReading};
+use super::controls::{fader, pan_wedge, steady_fader};
 use super::style::{self, BOLD, MASTER_WIDTH, PHONES_WIDTH, STRIP_HEADER_AREA, STRIP_HEADER_BAND};
 use super::top_bar::{centered, centered_in, tab_color, tip_box};
 use crate::ble_sync::output_for_bus;
@@ -223,7 +223,7 @@ fn channel_strip<'a>(
 
     let fader_area = container(
         column![
-            container(fader(value, exact, target_message(target, ch), cap_line, style::WHITE, text_color, vec![meter]))
+            container(fader(value, exact, target_message(target, ch), cap_line, style::WHITE, text_color, (vec![meter], controller.meters.reduction[index])))
                 .height(Fill)
                 .padding([12, 7]),
             row![unsynced_dot(synced && channel.mute_synced && channel.solo_synced), text(shown_level(controller, value, exact)).size(12).font(BOLD).color(text_color)]
@@ -331,13 +331,8 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
         .height(Length::Fixed(STRIP_HEADER_BAND + STRIP_HEADER_AREA))
         .style(style::bg(style::MASTER_HEADER_BG));
 
-    let meters: Vec<Option<MeterReading>> = match target {
-        MixTarget::Main => controller.meters.main.to_vec(),
-        MixTarget::Mon1 => vec![controller.meters.monitors[0]],
-        MixTarget::Mon2 => vec![controller.meters.monitors[1]],
-        MixTarget::Fx1 => vec![controller.meters.effects[0]],
-        MixTarget::Fx2 => vec![controller.meters.effects[1]],
-    };
+    let bars = if target == MixTarget::Main { 2 } else { 1 };
+    let meters = controller.meters.output[..bars].to_vec();
 
     let detail_btn = button(centered(
         if matches!(target, MixTarget::Fx1 | MixTarget::Fx2) { "FX SETTINGS" } else { "EQ / LIMITER" },
@@ -358,7 +353,7 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
                 cap_color(target),
                 style::WHITE,
                 style::WHITE,
-                meters,
+                (meters, controller.meters.reduction[7]),
             ))
             .height(Fill)
             .padding([12, 12]),

@@ -172,7 +172,11 @@ fn knob(controller: &FLOW8Controller, i: usize) -> Element<'_, InterfaceMessage>
         foot: if usb { "BT/USB".into() } else { number_label(ch) },
     };
     let name = if ch.name.is_empty() { type_label(ch).to_string() } else { ch.name.clone() };
-    Knob::level(value, exact, name, target_message(target, ch.id)).look(look).view(KNOB_MAX)
+    Knob::level(value, exact, name, target_message(target, ch.id))
+        .look(look)
+        .meter(controller.meters.channels[i])
+        .reduction(controller.meters.reduction[i])
+        .view(KNOB_MAX)
 }
 
 /// Lies over the knobs while they are arranged: drags them and marks them green.

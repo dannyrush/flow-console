@@ -163,12 +163,15 @@ pub struct Fader<F> {
     tick_color: Color,
     label_color: Color,
     meters: Vec<Option<MeterReading>>,
+    /// How hard the compressor or limiter works (0 … 3), above the meter.
+    reduction: u8,
     /// Clicks never move the cap, it only follows a drag or the wheel.
     steady: bool,
 }
 
 /// Long-throw fader. `position` is the exact level byte when the mixer has
-/// reported one (finer than the 0..=127 `value`). `meters` draws one bar per entry (1 = mono, 2 = stereo).
+/// reported one (finer than the 0..=127 `value`). The meters are one bar per entry
+/// (1 = mono, 2 = stereo) and the gain reduction.
 pub fn fader<'a, M: 'a, F>(
     value: u8,
     position: Option<u8>,
@@ -176,7 +179,7 @@ pub fn fader<'a, M: 'a, F>(
     cap_line: Color,
     tick_color: Color,
     label_color: Color,
-    meters: Vec<Option<MeterReading>>,
+    (meters, reduction): (Vec<Option<MeterReading>>, u8),
 ) -> Element<'a, M>
 where
     F: Fn(u8) -> M + 'a,
@@ -191,6 +194,7 @@ where
         tick_color,
         label_color,
         meters,
+        reduction,
         steady: false,
     })
     .width(Length::Fill)
@@ -210,6 +214,7 @@ fn steady<F>(position: u8, on_change: F) -> Fader<F> {
         tick_color: style::WHITE,
         label_color: style::WHITE,
         meters: Vec::new(),
+        reduction: 0,
         steady: true,
     }
 }
@@ -416,9 +421,16 @@ where
         }
 
         // Meter bar(s).
+        const LAMP: f32 = 11.0;
+        let top = g.top - 14.0;
         for (i, reading) in self.meters.iter().enumerate() {
             let x = g.meter_x + i as f32 * (g.meter_w + 2.0);
-            draw_meter(&mut frame, Rectangle::new(Point::new(x, g.top - 14.0), Size::new(g.meter_w, g.bottom - g.top + 28.0)), *reading);
+            let size = Size::new(g.meter_w, g.bottom + 14.0 - top - LAMP);
+            draw_meter(&mut frame, Rectangle::new(Point::new(x, top + LAMP), size), *reading);
+        }
+        if !self.meters.is_empty() {
+            let lamp = Path::rounded_rectangle(Point::new(g.meter_x, top), Size::new(bounds.width - g.meter_x, LAMP - 3.0), 2.0.into());
+            frame.fill(&lamp, reduction_color(self.reduction).unwrap_or(style::BLACK));
         }
 
         vec![frame.into_geometry()]
@@ -432,6 +444,16 @@ where
         } else {
             mouse::Interaction::default()
         }
+    }
+}
+
+/// Colour for a working compressor or limiter, stronger from 1 to 3.
+fn reduction_color(reduction: u8) -> Option<Color> {
+    match reduction {
+        0 => None,
+        1 => Some(style::METER_YELLOW),
+        2 => Some(style::REDUCTION_ORANGE),
+        _ => Some(style::METER_RED),
     }
 }
 
@@ -624,6 +646,8 @@ pub struct Knob<F> {
     enabled: bool,
     scale: KnobScale,
     look: KnobLook,
+    meter: Option<MeterReading>,
+    reduction: u8,
 }
 
 impl<F> Knob<F> {
@@ -638,6 +662,8 @@ impl<F> Knob<F> {
             enabled: true,
             scale: KnobScale::Linear,
             look: KnobLook::default(),
+            meter: None,
+            reduction: 0,
         }
     }
 
@@ -654,6 +680,18 @@ impl<F> Knob<F> {
 
     pub fn look(mut self, look: KnobLook) -> Self {
         self.look = look;
+        self
+    }
+
+    /// Shows the signal inside the ring.
+    pub fn meter(mut self, meter: Option<MeterReading>) -> Self {
+        self.meter = meter;
+        self
+    }
+
+    /// Lights up while the compressor or limiter works (0 … 3).
+    pub fn reduction(mut self, reduction: u8) -> Self {
+        self.reduction = reduction;
         self
     }
 
@@ -760,17 +798,18 @@ where
         let ring_r = r * 0.95 - ring_w / 2.0;
 
         frame.fill(&Path::circle(c, r), self.look.disc);
-        let mut arc = |from: f32, to: f32, color: Color| {
+        let mut arc_at = |radius: f32, width: f32, from: f32, to: f32, color: Color| {
             let path = Path::new(|b| {
                 b.arc(Arc {
                     center: c,
-                    radius: ring_r,
+                    radius,
                     start_angle: Radians((KNOB_START + KNOB_SWEEP * from).to_radians()),
                     end_angle: Radians((KNOB_START + KNOB_SWEEP * to).to_radians()),
                 })
             });
-            frame.stroke(&path, Stroke::default().with_color(color).with_width(ring_w));
+            frame.stroke(&path, Stroke::default().with_color(color).with_width(width));
         };
+        let mut arc = |from, to, color| arc_at(ring_r, ring_w, from, to, color);
         arc(0.0, 1.0, self.look.track);
         if self.enabled {
             let turn = self.turn();
@@ -781,6 +820,17 @@ where
             if to - from > 0.005 {
                 arc(from, to, style::WHITE);
             }
+        }
+        if let Some(m) = self.meter {
+            let radius = ring_r - ring_w / 2.0 - r * 0.06;
+            for (from, to, color) in [(0.0, 0.6, style::METER_GREEN), (0.6, 0.967, style::METER_YELLOW), (0.967, 1.0, style::METER_RED)] {
+                if m.level > from + 0.005 {
+                    arc_at(radius, r * 0.07, from, m.level.min(to), color);
+                }
+            }
+        }
+        if let Some(color) = reduction_color(self.reduction) {
+            frame.fill(&Path::circle(Point::new(c.x, c.y - r * 0.42), (r * 0.08).max(3.5)), color);
         }
 
         let size = (r * 0.26).clamp(11.0, 18.0);
@@ -1010,6 +1060,7 @@ mod tests {
             tick_color: Color::WHITE,
             label_color: Color::WHITE,
             meters: vec![None],
+            reduction: 0,
             steady: false,
         };
         let g = f.geometry(Size::new(120.0, 400.0));

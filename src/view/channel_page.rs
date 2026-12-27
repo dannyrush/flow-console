@@ -8,7 +8,7 @@ use super::mixer_page::{is_usb_bt, level_text, number_label, target_level, targe
 use super::style::{self, BOLD};
 use super::top_bar::{centered, centered_in};
 use crate::ble_sync::output_for_bus;
-use crate::extras::{back_page, can_edit, Extra};
+use crate::extras::{back_page, can_edit, Confirm, Extra};
 use crate::service::ble_protocol as proto;
 use crate::model::{channels::{Channel, FourBandEQ}, flow8::FLOW8Controller, message::InterfaceMessage, page::{MixTarget, Page}};
 use crate::view::widgets::{format_comp, format_eq, format_gain, format_lowcut, format_pan};
@@ -125,7 +125,7 @@ fn left_panel<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Elem
 
     let controls = column![
         row![
-            knob_cell("GAIN", s.gain_synced || !has_pre, has_pre, gain.enabled(has_pre).view(KNOB_MAX)),
+            knob_cell("GAIN", s.gain_synced || !has_pre, has_pre, gain.enabled(has_pre).meter(controller.meters.channels[ch as usize]).view(KNOB_MAX)),
             knob_cell("LOW CUT", s.low_cut_synced || !has_pre, has_pre, low_cut.enabled(has_pre).view(KNOB_MAX)),
         ]
         .spacing(16)
@@ -134,7 +134,7 @@ fn left_panel<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Elem
         balance,
         Space::new().height(Fill),
         row![
-            knob_cell("COMP", s.compressor_synced || !has_pre, has_pre, comp.enabled(has_pre).view(KNOB_MAX)),
+            knob_cell("COMP", s.compressor_synced || !has_pre, has_pre, comp.enabled(has_pre).reduction(controller.meters.reduction[ch as usize]).view(KNOB_MAX)),
             knob_cell(level_title, sent_synced, true, level.view(KNOB_MAX)),
         ]
         .spacing(16)
@@ -250,9 +250,14 @@ fn right_panel<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Ele
         column![
             header,
             stack![bracket(Bracket::Around("4 BAND EQ"), Fill, Fill), bands].height(Fill),
-            text("Drag a point to change a band · double-click resets it to 0 dB · mouse wheel for fine steps")
-                .size(11)
-                .color(style::DIM_TEXT),
+            row![
+                text("Drag a point to change a band · double-click resets it to 0 dB · mouse wheel for fine steps")
+                    .size(11)
+                    .color(style::DIM_TEXT)
+                    .width(Fill),
+                reset_eq_button(controller, Confirm::PeqReset(ch), Extra::PeqReset(ch)),
+            ]
+            .align_y(Center),
         ]
         .spacing(12),
     )
@@ -286,6 +291,23 @@ fn name_editor<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Ele
 }
 
 /// Frequency and width of each band. The outer two are shelves without a width.
+pub fn short_hz(hz: u16) -> String {
+    if hz >= 1000 { format!("{:.1}k", hz as f32 / 1000.0) } else { hz.to_string() }
+}
+
+/// RESET EQ, which needs a second click. Bluetooth has to be connected.
+pub fn reset_eq_button<'a>(controller: &FLOW8Controller, confirm: Confirm, message: Extra) -> Element<'a, InterfaceMessage> {
+    let armed = controller.extras.is_armed(&confirm);
+    let (label, color) = if armed { ("CLICK AGAIN", style::MUTE_RED) } else { ("RESET EQ", style::MENU_ITEM) };
+    button(centered(label, 11.0))
+        .on_press_maybe(can_edit(controller).then_some(InterfaceMessage::Extra(message)))
+        .width(96)
+        .height(24)
+        .padding(0)
+        .style(style::solid(color, style::WHITE))
+        .into()
+}
+
 fn parametric_row<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Element<'a, InterfaceMessage> {
     let ch = channel.id;
     let editable = can_edit(controller);
@@ -293,10 +315,9 @@ fn parametric_row<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> 
     let look = |foot: &str| KnobLook { track: style::MENU_ITEM, foot: foot.into(), ..KnobLook::default() };
     let bands = (0..4usize).map(|band| {
         let hz = eq.freqs[band];
-        let shown = if hz >= 1000 { format!("{:.1}k", hz as f32 / 1000.0) } else { hz.to_string() };
-        let position = proto::peq_freq_to_position(band, hz);
-        let default = proto::peq_freq_to_position(band, FourBandEQ::default().freqs[band]);
-        let freq = Knob::new(position, 0..=127, default, shown, move |v| InterfaceMessage::Extra(Extra::PeqFreq(ch, band, v)))
+        let position = proto::freq_to_position(proto::PEQ_RANGES[band], hz);
+        let default = proto::freq_to_position(proto::PEQ_RANGES[band], FourBandEQ::default().freqs[band]);
+        let freq = Knob::new(position, 0..=127, default, short_hz(hz), move |v| InterfaceMessage::Extra(Extra::PeqFreq(ch, band, v)))
             .look(look("Hz"))
             .enabled(editable)
             .view(84.0);

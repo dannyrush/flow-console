@@ -78,11 +78,9 @@ pub const OUT_FX1: u8 = 12;
 pub const OUT_FX2: u8 = 13;
 pub const OUT_MAIN: u8 = 15;
 
-/// The meters that are always needed: inputs 1–4 mono, 5/6, 7/8,
-/// USB/BT and Main stereo → 12 meter values.
-pub const METER_REQUEST_CHANNELS: [u8; 8] = [0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF];
-/// Mono: MON1 and MON2 → values 12 and 13. The last value, 14, is one effect.
-pub const METER_REQUEST_MONITORS: [u8; 2] = [0x40 | OUT_MON1, 0x40 | OUT_MON2];
+/// Input meters: 1–4 mono, 5/6, 7/8 and USB/BT stereo → values 0–9. The output
+/// that is shown follows as the eighth channel.
+const METER_REQUEST_INPUTS: [u8; 7] = [0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6];
 
 // --- Framing ------------------------------------------------------------------
 
@@ -320,24 +318,31 @@ pub fn low_cut_hz_to_cc(hz: u16) -> u8 {
 /// Frequency range of each band of the channel EQ, as in the mobile app.
 pub const PEQ_RANGES: [(u16, u16); 4] = [(20, 200), (200, 1500), (1500, 8000), (8000, 18000)];
 
+/// Usual centre of each band of the output EQ.
+pub const GEQ_FREQS: [u16; 9] = [63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+/// Their usual width (1.0), as a Q byte.
+pub const GEQ_Q: u8 = 8;
+/// Range of each of those bands: half way to its neighbours.
+pub const GEQ_RANGES: [(u16, u16); 9] = [
+    (45, 89), (89, 177), (177, 354), (354, 707), (707, 1414), (1414, 2828), (2828, 5657), (5657, 11314), (11314, 18000),
+];
+
 /// Position 0…127 of a frequency within its band, on a logarithmic scale.
-pub fn peq_freq_to_position(band: usize, hz: u16) -> u8 {
-    let (low, high) = PEQ_RANGES[band];
+pub fn freq_to_position((low, high): (u16, u16), hz: u16) -> u8 {
     let t = (hz.clamp(low, high) as f32 / low as f32).ln() / (high as f32 / low as f32).ln();
     (t * 127.0).round() as u8
 }
 
-pub fn peq_position_to_freq(band: usize, position: u8) -> u16 {
-    let (low, high) = PEQ_RANGES[band];
+pub fn position_to_freq((low, high): (u16, u16), position: u8) -> u16 {
     let hz = low as f32 * (high as f32 / low as f32).powf(position.min(127) as f32 / 127.0);
     (hz.round() as u16).clamp(low, high)
 }
 
 /// New frequency when the knob showing `hz` is turned to `position`.
-pub fn peq_turned(band: usize, hz: u16, position: u8) -> u16 {
-    let (low, high) = PEQ_RANGES[band];
-    let new = peq_position_to_freq(band, position);
-    match position.cmp(&peq_freq_to_position(band, hz)) {
+pub fn freq_turned(range: (u16, u16), hz: u16, position: u8) -> u16 {
+    let (low, high) = range;
+    let new = position_to_freq(range, position);
+    match position.cmp(&freq_to_position(range, hz)) {
         std::cmp::Ordering::Greater => new.max(hz + 1).min(high),
         std::cmp::Ordering::Less => new.min(hz - 1).max(low),
         std::cmp::Ordering::Equal => hz,
@@ -474,14 +479,11 @@ pub fn fx_setup(fx: &FxState) -> Vec<u8> {
     frame(CMD_FX_SETUP, &[fx.id, fx.val1, fx.val2, fx.val3, routes])
 }
 
-/// Asks for the meters of the inputs and Main, and with `effect` (OUT_FX1 or
-/// OUT_FX2) also for the monitors and that effect. That fills all 15 values.
-pub fn meter_request(effect: Option<u8>) -> Vec<u8> {
-    let mut channels = METER_REQUEST_CHANNELS.to_vec();
-    if let Some(id) = effect {
-        channels.extend_from_slice(&METER_REQUEST_MONITORS);
-        channels.push(0x40 | id);
-    }
+/// Asks for the meters of the inputs and one output, as the mobile app does.
+/// Main is stereo, the others are mono.
+pub fn meter_request(output: u8) -> Vec<u8> {
+    let mut channels = METER_REQUEST_INPUTS.to_vec();
+    channels.push(if output == OUT_MAIN { 0xC0 } else { 0x40 } | output);
     let mut payload = vec![channels.len() as u8];
     payload.extend_from_slice(&channels);
     payload.resize(1 + 15, 0);
@@ -625,6 +627,8 @@ pub struct GlobalState {
     pub fx_tempo: u16,
     /// Output selected on the mixer itself (BLE output ID).
     pub selected_output: u8,
+    /// Snapshot slot loaded last.
+    pub last_snapshot: u8,
     /// What feeds MON 1/2: 0 = monitor mix, 1 = USB 1/2, 2 = USB 3/4.
     pub mon_routing: u8,
     /// What a snapshot changes when loaded: CH, FX, MAIN, MON, ROUT.
@@ -647,6 +651,7 @@ impl Default for GlobalState {
             mon_post: false,
             fx_tempo: 120,
             selected_output: OUT_MAIN,
+            last_snapshot: 0xFF,
             mon_routing: 0,
             scope: [true; 5],
         }
@@ -711,7 +716,7 @@ fn read_global(r: &mut Reader) -> Option<GlobalState> {
     let [phones_use_mon, phones_post, main_pad, mon_pad, mon_post] = r.bools::<5>()?;
     let fx_tempo = r.u16()?;
     let selected_output = r.u8()?;
-    let _last_snapshot = r.u8()?;
+    let last_snapshot = r.u8()?;
     let mon_routing = r.u8()?;
     let scope = scope_from_byte(r.u8()?);
     Some(GlobalState {
@@ -728,6 +733,7 @@ fn read_global(r: &mut Reader) -> Option<GlobalState> {
         mon_post,
         fx_tempo,
         selected_output,
+        last_snapshot,
         mon_routing,
         scope,
     })
@@ -974,11 +980,30 @@ fn restore_levels(id: u8, a: Levels, b: Levels, out: &mut Vec<Vec<u8>>) {
     }
 }
 
-/// Meter update: 15 level bytes (in the order of the request, a pair for stereo)
-/// and a 16-bit gain-reduction mask.
-pub fn parse_meters(p: &[u8]) -> Option<[u8; 15]> {
+/// Meter update: 15 level bytes (in the order of the request, a pair for
+/// stereo) and how hard each compressor or limiter works, two bits each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeterUpdate {
+    pub levels: [u8; 15],
+    pub reduction: u16,
+}
+
+impl MeterUpdate {
+    /// 0 (none) … 3 (strong) for inputs 0–6; 7 is the output.
+    pub fn reduction(&self, channel: usize) -> u8 {
+        (self.reduction >> (2 * channel)) as u8 & 3
+    }
+
+    /// Forgets the output until the mixer reports the newly chosen one.
+    pub fn clear_output(&mut self) {
+        self.levels[10..].fill(0);
+        self.reduction &= 0x3FFF;
+    }
+}
+
+pub fn parse_meters(p: &[u8]) -> Option<MeterUpdate> {
     let mut r = Reader::new(p);
-    r.bytes::<15>()
+    Some(MeterUpdate { levels: r.bytes::<15>()?, reduction: r.u16()? })
 }
 
 #[cfg(test)]
@@ -986,13 +1011,27 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn reduction_is_two_bits_per_channel() {
+        let mut m = parse_meters(&[&[9u8; 15][..], &[0xC0, 0x04][..]].concat()).unwrap();
+        assert_eq!((m.reduction(0), m.reduction(1), m.reduction(7)), (0, 1, 3));
+        m.clear_output();
+        assert_eq!((m.reduction(1), m.reduction(7), m.levels[9], m.levels[10]), (1, 0, 9, 0));
+    }
+
+    #[test]
+    fn output_eq_bands_hold_their_usual_frequency() {
+        for (hz, (low, high)) in GEQ_FREQS.into_iter().zip(GEQ_RANGES) {
+            assert!(low < hz && hz < high);
+            assert!(freq_to_position((low, high), hz) > 30);
+        }
+    }
+
+    #[test]
     fn frames_match_captures() {
         assert_eq!(frame(0x06, &[0x01, 0x0F, 0xFF]), vec![0x06, 0x01, 0x01, 0x0F, 0xFF, 0x16]);
         assert_eq!(get_mixer_state(), vec![0x37, 0x01, 0x38]);
-        assert_eq!(&meter_request(None)[..11], &[0x21, 0x01, 0x08, 0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF]);
-        let full = meter_request(Some(OUT_FX2));
-        assert_eq!(&full[..14], &[0x21, 0x01, 0x0B, 0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF, 0x4A, 0x4B, 0x4D]);
-        assert_eq!(full.len(), meter_request(None).len());
+        assert_eq!(&meter_request(OUT_MAIN)[..11], &[0x21, 0x01, 0x08, 0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF]);
+        assert_eq!(meter_request(OUT_FX2)[10], 0x4D);
     }
 
     #[test]
@@ -1028,7 +1067,7 @@ pub(crate) mod tests {
         ];
         let (cmd, p) = r.push(&meters).unwrap();
         assert_eq!(cmd, CMD_METER_UPDATE);
-        assert_eq!(parse_meters(&p).unwrap()[..6], [0x00, 0x0F, 0x04, 0x00, 0x0A, 0x0A]);
+        assert_eq!(parse_meters(&p).unwrap().levels[..6], [0x00, 0x0F, 0x04, 0x00, 0x0A, 0x0A]);
         assert_eq!(r.push(&[0x36, 0x01, 0x37]), Some((0x36, vec![])));
     }
 
@@ -1065,12 +1104,14 @@ pub(crate) mod tests {
         assert_eq!(s.inputs[0].label, "MIC");
         assert_eq!(s.inputs[0].peq_freq, [71, 326, 8000, 8000]);
         assert_eq!(q_byte_to_value(s.inputs[0].peq_q[1]), 0.8);
+        assert!(s.outputs.iter().all(|o| o.geq_freq == GEQ_FREQS && o.geq_q == [GEQ_Q; 9]), "{:?}", s.outputs);
         assert_eq!(s.outputs[0].geq_freq, [63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]);
         assert_eq!(s.fx[0].routes, [true, false, false]);
         assert_eq!(s.fx[0].preset, 5);
         // Every one of these was also read back on its own as a setting.
         let g = s.global;
-        assert_eq!(g, GlobalState { mon_stereo_link: true, phones_use_mon: true, fx_tempo: 60, ..Default::default() });
+        let expected = GlobalState { mon_stereo_link: true, phones_use_mon: true, fx_tempo: 60, last_snapshot: 0, ..Default::default() };
+        assert_eq!(g, expected);
     }
 
     #[test]
@@ -1122,16 +1163,16 @@ pub(crate) mod tests {
     #[test]
     fn eq_positions_cover_each_band() {
         for (band, (low, high)) in PEQ_RANGES.into_iter().enumerate() {
-            assert_eq!(peq_position_to_freq(band, 0), low);
-            assert_eq!(peq_position_to_freq(band, 127), high);
+            assert_eq!(position_to_freq(PEQ_RANGES[band], 0), low);
+            assert_eq!(position_to_freq(PEQ_RANGES[band], 127), high);
             // One step of the wheel always moves on, also where 1 Hz is coarser.
             let mut hz = low;
             while hz < high {
-                let next = peq_turned(band, hz, peq_freq_to_position(band, hz) + 1);
+                let next = freq_turned(PEQ_RANGES[band], hz, freq_to_position(PEQ_RANGES[band], hz) + 1);
                 assert!(next > hz, "band {band}: stuck at {hz} Hz");
                 hz = next;
             }
-            assert_eq!(peq_turned(band, high, 126) < high, true);
+            assert_eq!(freq_turned(PEQ_RANGES[band], high, 126) < high, true);
         }
         for cc in 0..=127 {
             assert_eq!(low_cut_hz_to_cc(low_cut_cc_to_hz(cc)), cc);

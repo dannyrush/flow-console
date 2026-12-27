@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::model::flow8::FLOW8Controller;
 use crate::extras;
 use crate::model::message::InterfaceMessage;
-use crate::model::page::MixTarget;
+use crate::model::page::{MixTarget, Page};
 use crate::service::ble::{self, BleEvent, BleStatus};
 use crate::service::ble_protocol::{self as proto, FxState, InputState, OutputState};
 use crate::view::controls::MeterReading;
@@ -113,11 +113,7 @@ fn packet_without_usb(controller: &mut FLOW8Controller, message: &InterfaceMessa
         InterfaceMessage::BusLimiter(idx, _, v) => proto::channel_limiter(output_for_bus(idx), v),
         InterfaceMessage::BusNineBandEq(idx, _, band, v) => {
             // Frequency and Q travel with the gain, so they have to be known.
-            let (freqs, qs) = (*controller.extras.geq.get(idx as usize)?)?;
-            let i = band as usize;
-            proto::eq_band(
-                proto::CMD_CHANNEL_GEQ, output_for_bus(idx), band, *freqs.get(i)?, *qs.get(i)?, proto::eq_cc_to_byte(v),
-            )
+            geq(controller, idx, band, v)?
         }
         InterfaceMessage::FxPreset(slot, v) if controller.extras.known => {
             let fx = controller.extras.fx.get_mut(slot as usize)?;
@@ -146,6 +142,14 @@ pub fn peq(controller: &mut FLOW8Controller, ch: u8, band: u8, cc: u8) -> Vec<u8
     let eq = &controller.channels[ch as usize].four_band_eq;
     let i = band as usize;
     proto::eq_band(proto::CMD_CHANNEL_PEQ, ch, band, eq.freqs[i], eq.qs[i], proto::eq_cc_to_byte(cc))
+}
+
+/// The same for a band of an output, once its frequencies are known.
+pub fn geq(controller: &mut FLOW8Controller, bus: u8, band: u8, cc: u8) -> Option<Vec<u8>> {
+    let (freqs, qs) = (*controller.extras.geq.get(bus as usize)?)?;
+    let (id, i) = (output_for_bus(bus), band as usize);
+    mark_sent(controller, proto::CMD_CHANNEL_GEQ, id, band);
+    Some(proto::eq_band(proto::CMD_CHANNEL_GEQ, id, band, freqs[i], qs[i], proto::eq_cc_to_byte(cc)))
 }
 
 /// Sends a command while a live session is up. False when there is none.
@@ -233,28 +237,28 @@ pub fn drain_events(controller: &mut FLOW8Controller, apply: &mut dyn FnMut(&mut
     if controller.ble_status != BleStatus::Connected && !controller.demo_mode {
         controller.meters = Default::default();
         controller.meter_input = None;
-        controller.meter_effect = 0;
+        controller.meter_output = proto::OUT_MAIN;
         controller.extras.disconnected();
     }
-    choose_effect_meter(controller);
+    choose_output_meter(controller);
     animate_meters(controller);
 }
 
-/// Asks for the meter of the effect whose layer is open.
-fn choose_effect_meter(controller: &mut FLOW8Controller) {
-    let effect = match controller.mix_target {
-        MixTarget::Fx1 => 0,
-        MixTarget::Fx2 => 1,
-        _ => return,
+/// Asks for the meter of the output that is open.
+fn choose_output_meter(controller: &mut FLOW8Controller) {
+    let bus = match controller.current_page {
+        Page::Bus(idx) => idx,
+        _ => controller.mix_target.bus_index(),
     };
-    if effect != controller.meter_effect
+    let output = output_for_bus(bus);
+    if output != controller.meter_output
         && controller.ble_status == BleStatus::Connected
-        && send_packet(controller, proto::meter_request(Some(proto::OUT_FX1 + effect as u8)))
+        && send_packet(controller, proto::meter_request(output))
     {
-        controller.meter_effect = effect;
-        controller.meters.effects = Default::default();
-        if let Some(v) = &mut controller.meter_input {
-            v[14] = 0;
+        controller.meter_output = output;
+        controller.meters.output = Default::default();
+        if let Some(update) = &mut controller.meter_input {
+            update.clear_output();
         }
     }
 }
@@ -328,6 +332,11 @@ fn apply_event(
             let cc = proto::eq_byte_to_cc(value);
             if let Some((idx, bus_id)) = bus_for_output(id) {
                 if !recently_sent(controller, proto::CMD_CHANNEL_GEQ, id, band) {
+                    if let Some(Some((freqs, qs))) = controller.extras.geq.get_mut(idx as usize) {
+                        if let (Some(f), Some(w)) = (freqs.get_mut(band as usize), qs.get_mut(band as usize)) {
+                            (*f, *w) = (freq, q);
+                        }
+                    }
                     apply(controller, InterfaceMessage::BusNineBandEq(idx, bus_id, band, cc));
                 }
             } else if input_ok(id) && !recently_sent(controller, proto::CMD_CHANNEL_PEQ, id, band) {
@@ -596,16 +605,16 @@ fn glide(previous: Option<MeterReading>, byte: u8, dt: f32) -> Option<MeterReadi
     Some(MeterReading { level, peak })
 }
 
-/// Moves the bars towards the last reported values. These follow
-/// `proto::METER_REQUEST_CHANNELS`: inputs 1–4, then L/R pairs for 5/6, 7/8,
-/// USB/BT and Main, MON1, MON2 and one effect.
+/// Moves the bars towards the last reported values: inputs 1–4, then L/R pairs
+/// for 5/6, 7/8 and USB/BT, then the output.
 fn animate_meters(controller: &mut FLOW8Controller) {
     let now = Instant::now();
     let dt = controller
         .meter_last_frame
         .replace(now)
         .map_or(0.0, |t| (now - t).as_secs_f32());
-    let Some(v) = controller.meter_input else { return };
+    let Some(update) = controller.meter_input else { return };
+    let v = update.levels;
     let m = &mut controller.meters;
     for ch in 0..4 {
         m.channels[ch] = glide(m.channels[ch], v[ch], dt);
@@ -613,12 +622,9 @@ fn animate_meters(controller: &mut FLOW8Controller) {
     for (ch, pair) in [(4usize, 4usize), (5, 6), (6, 8)] {
         m.channels[ch] = glide(m.channels[ch], v[pair].max(v[pair + 1]), dt);
     }
-    m.main[0] = glide(m.main[0], v[10], dt);
-    m.main[1] = glide(m.main[1], v[11], dt);
-    m.monitors[0] = glide(m.monitors[0], v[12], dt);
-    m.monitors[1] = glide(m.monitors[1], v[13], dt);
-    let effect = &mut m.effects[controller.meter_effect];
-    *effect = glide(*effect, v[14], dt);
+    m.output[0] = glide(m.output[0], v[10], dt);
+    m.output[1] = if controller.meter_output == proto::OUT_MAIN { glide(m.output[1], v[11], dt) } else { None };
+    m.reduction = std::array::from_fn(|i| update.reduction(i));
 }
 
 /// Disconnects a live session, if any.

@@ -1,8 +1,10 @@
 //! Output bus detail view (Main / Mon1 / Mon2): level, limiter, balance and
 //! the 9-band graphic EQ.
 
-use super::channel_page::{back_sidebar, band_label, band_values, even_row, knob_cell, outline_button, KNOB_MAX};
-use super::controls::{eq_graph, Knob, KnobScale};
+use super::channel_page::{
+    back_sidebar, band_label, band_values, even_row, knob_cell, outline_button, reset_eq_button, short_hz, KNOB_MAX,
+};
+use super::controls::{eq_graph, Knob, KnobLook, KnobScale};
 use super::icons::{bracket, side_text, Bracket};
 use super::mixer_page::level_text;
 use super::top_bar::centered;
@@ -14,6 +16,8 @@ use crate::model::{
     page::Page,
 };
 use crate::ble_sync::output_for_bus;
+use crate::extras::{can_edit, Confirm, Extra};
+use crate::service::ble_protocol as proto;
 use crate::view::widgets::{format_limiter, format_pan, format_percent};
 use iced::{
     widget::{button, column, container, row, scrollable, text, Space},
@@ -22,7 +26,6 @@ use iced::{
 
 /// Limiter range is -30..0 dB; 127 = 0 dB (limiter off).
 const LIMITER_OFF_CC: u8 = 127;
-const BAND_NAMES: [&str; 9] = ["63", "125", "250", "500", "1000", "2000", "4000", "8000", "16000"];
 
 pub fn view_bus(controller: &FLOW8Controller, idx: u8) -> Element<'_, InterfaceMessage> {
     let Some(bus) = controller.buses.get(idx as usize) else {
@@ -45,7 +48,9 @@ fn level_knob<'a>(controller: &FLOW8Controller, bus: &Bus) -> Element<'a, Interf
     let (bus_idx, bus_id, level) = (bus.index, bus.id, bus.bus_strip.level);
     let output = output_for_bus(bus_idx);
     let exact = controller.exact_level(output, output, level);
-    Knob::level(level, exact, level_text(level, exact), move |v| InterfaceMessage::BusLevel(bus_idx, bus_id, v)).view(KNOB_MAX)
+    Knob::level(level, exact, level_text(level, exact), move |v| InterfaceMessage::BusLevel(bus_idx, bus_id, v))
+        .meter(controller.meters.output[0])
+        .view(KNOB_MAX)
 }
 
 /// FX engine page: preset list, the two effect parameters, FX mute and tap
@@ -143,6 +148,27 @@ fn title(bus: &Bus) -> String {
     }
 }
 
+/// Frequency and width of each band of an output, one row of knobs each.
+fn parametric_rows<'a>(controller: &FLOW8Controller, bus: u8, freqs: [u16; 9], qs: [u8; 9]) -> Element<'a, InterfaceMessage> {
+    let editable = can_edit(controller);
+    let look = |foot: &str| KnobLook { track: style::MENU_ITEM, foot: foot.into(), ..KnobLook::default() };
+    let cell = |knob: Element<'a, InterfaceMessage>| container(knob).center_x(Fill).into();
+    let freq = (0..9usize).map(|band| {
+        let range = proto::GEQ_RANGES[band];
+        let start = proto::freq_to_position(range, proto::GEQ_FREQS[band]);
+        let turned = move |v| InterfaceMessage::Extra(Extra::GeqFreq(bus, band, v));
+        let knob = Knob::new(proto::freq_to_position(range, freqs[band]), 0..=127, start, short_hz(freqs[band]), turned);
+        cell(knob.look(look("Hz")).enabled(editable).view(66.0))
+    });
+    let width = (0..9usize).map(|band| {
+        let q = qs[band].clamp(1, 101);
+        let turned = move |v| InterfaceMessage::Extra(Extra::GeqQ(bus, band, v));
+        let knob = Knob::new(q, 1..=101, proto::GEQ_Q, format!("{:.1}", proto::q_byte_to_value(q)), turned);
+        cell(knob.look(look("Q")).enabled(editable).view(66.0))
+    });
+    column![even_row(freq).height(66), even_row(width).height(66)].spacing(4).into()
+}
+
 fn output_panel<'a>(controller: &'a FLOW8Controller, bus: &'a Bus) -> Element<'a, InterfaceMessage> {
     let (bus_idx, bus_id) = (bus.index, bus.id);
     let s = &bus.bus_strip;
@@ -170,24 +196,25 @@ fn output_panel<'a>(controller: &'a FLOW8Controller, bus: &'a Bus) -> Element<'a
         let limiter = Knob::new(s.limiter, 0..=127, LIMITER_OFF_CC, format_limiter(s.limiter), move |v| {
             InterfaceMessage::BusLimiter(bus_idx, bus_id, v)
         });
-        top = top.push(dial(limiter.view(KNOB_MAX), s.limiter_synced)).push(side_text("LIMITER", true, Fill));
+        top = top.push(dial(limiter.reduction(controller.meters.reduction[7]).view(KNOB_MAX), s.limiter_synced)).push(side_text("LIMITER", true, Fill));
     }
     top = top.push(bracket(Bracket::Right, Length::Fixed(12.0), Fill));
 
     // ── 9-band EQ ──
     let eq = &bus.nine_band_eq;
-    let values = vec![
-        eq.freq_62_hz, eq.freq_125_hz, eq.freq_250_hz, eq.freq_500_hz, eq.freq_1_khz,
-        eq.freq_2_khz, eq.freq_4_khz, eq.freq_8_khz, eq.freq_16_khz,
-    ];
+    let values = eq.gains().to_vec();
+    let known = controller.extras.geq.get(bus_idx as usize).copied().flatten();
+    let freqs = known.map_or(proto::GEQ_FREQS, |(freqs, _)| freqs);
     let content: Element<_> = if bus.has_nine_band_eq() {
         let bands = column![
             band_values(&values, &eq.bands_synced),
             container(eq_graph(values, move |band, v| InterfaceMessage::BusNineBandEq(bus_idx, bus_id, band as u8, v)))
                 .width(Fill)
                 .height(Fill),
-            even_row(BAND_NAMES.iter().map(|n| band_label(format!("{n} Hz")))),
+            even_row(freqs.iter().map(|hz| band_label(format!("{hz} Hz")))),
         ]
+        .push(known.filter(|_| controller.extras.prefs.full_parametric).map(|(f, q)| parametric_rows(controller, bus_idx, f, q)))
+        .push(row![Space::new().width(Fill), reset_eq_button(controller, Confirm::GeqReset(bus_idx), Extra::GeqReset(bus_idx))])
         .spacing(6)
         .width(Fill);
         row![

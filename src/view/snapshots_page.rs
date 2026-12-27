@@ -79,8 +79,13 @@ fn mixer_grid(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
         }
         let name = controller.snapshot_names.get(i).and_then(|n| n.as_deref()).unwrap_or("");
         let slot = i as u8;
+        let loaded = controller.extras.known && controller.extras.global.last_snapshot == slot && !name.is_empty();
         button(column![
-            centered_in(format!("{:02}", i + 1), 18.0, style::WHITE),
+            if loaded {
+                centered_in(format!("{:02}  LAST LOADED", i + 1), 14.0, style::METER_GREEN)
+            } else {
+                centered_in(format!("{:02}", i + 1), 18.0, style::WHITE)
+            },
             container(centered_in(name, 13.0, style::STRIP_TEXT))
                 .width(Fill)
                 .height(Fill)

@@ -174,6 +174,9 @@ fn demo_variant(controller: &mut FLOW8Controller) {
         };
         extras::update(controller, message);
     }
+    let widths = [service::ble_protocol::GEQ_Q; 9];
+    controller.extras.geq = [Some((service::ble_protocol::GEQ_FREQS, widths)); 3];
+    controller.extras.global.last_snapshot = 1;
     controller.snapshot_names[0] = Some("KONCERT".into());
     controller.snapshot_names[1] = Some("PRÓBA".into());
 }
@@ -462,14 +465,12 @@ fn animate_demo_meters(controller: &mut FLOW8Controller) {
         update(&mut controller.meters.channels[i], level);
     }
     let main_fader = controller.buses[0].bus_strip.level as f32 / 127.0;
-    for (side, slot) in controller.meters.main.iter_mut().enumerate() {
+    for (side, slot) in controller.meters.output.iter_mut().enumerate() {
         let level = wobble(10.0 + side as f32 * 0.4) * main_fader;
         update(slot, level);
     }
-    let meters = &mut controller.meters;
-    for (i, slot) in meters.monitors.iter_mut().chain(&mut meters.effects).enumerate() {
-        update(slot, wobble(20.0 + i as f32) * main_fader);
-    }
+    let step = (t * 0.3) as u8;
+    controller.meters.reduction = std::array::from_fn(|i| if i % 3 == 1 { 1 + (step + i as u8) % 3 } else { 0 });
 }
 
 const SNAPSHOT_RESYNC_DELAY_MS: u64 = 500;

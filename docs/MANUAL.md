@@ -30,12 +30,13 @@ The tabs at the top choose the layer that the channel faders control: **MAIN**, 
 * Drag a fader to move it. The mouse wheel moves it in small steps.
 * Click the name of a channel or bus to open its page.
 * The meters show the signal of the inputs, MAIN, MON1, MON2, FX1 and FX2. They follow the mixer with a short delay, because the mixer only reports levels a few times per second.
+* The lamp above a meter lights up while the compressor of the channel, or the limiter of the output, turns the signal down: yellow a little, orange more, red a lot.
 * An orange dot marks a value the mixer has not reported yet.
 * The **PHONES** fader and the knob on the mixer set the same level. The knob counts from the last value set, so the two can end up in different positions.
 
 ## 3. STAGE
 
-One big knob per channel for the chosen layer, meant for quick changes during a performance. **EDIT** lets you drag the knobs to where you want them, **GRID ALIGN** puts them back in rows and **DONE** ends editing.
+One big knob per channel for the chosen layer, meant for quick changes during a performance. The coloured line inside the ring is the level meter; the dot above the name is the compressor lamp. **EDIT** lets you drag the knobs to where you want them, **GRID ALIGN** puts them back in rows and **DONE** ends editing.
 
 ## 4. Channel page
 
@@ -45,11 +46,12 @@ GAIN, LOW CUT, COMP, LEVEL, BALANCE, MUTE, SOLO, the name of the channel and its
 * **48 V** needs a double click, so that it is not switched by accident.
 * Drag a point in the EQ to change a band. A double click sets it back to 0 dB.
 * With **Full parametric EQ** on in PREFERENCES, frequency and Q can be changed too.
+* **RESET EQ** sets all bands back to where they start. It needs a second click.
 * The BT/USB channel has no gain, low cut or compressor, as on the mixer.
 
 ## 5. Bus and effect pages
 
-**MAIN**, **MON1** and **MON2**: level, limiter and a 9-band EQ. MAIN also has balance.
+**MAIN**, **MON1** and **MON2**: level, limiter and a 9-band EQ. MAIN also has balance. **Full parametric EQ** and **RESET EQ** work here too.
 
 **FX1** and **FX2**: 16 presets with two parameters. **FX MUTE** mutes both effects. **TAP** sets the tempo of FX 2 and only matters for its delay and echo presets (1–12). Tap at least twice.
 
@@ -57,7 +59,7 @@ GAIN, LOW CUT, COMP, LEVEL, BALANCE, MUTE, SOLO, the name of the channel and its
 
 Click the gear.
 
-* **MIXER SNAPSHOTS**: click a slot to load, save, rename or delete it. Overwriting, deleting and RESET need a second click. WHAT TO LOAD chooses the parts a snapshot changes. **ON THIS COMPUTER** keeps mixes as files on the computer.
+* **MIXER SNAPSHOTS**: click a slot to load, save, rename or delete it. Overwriting, deleting and RESET need a second click. LAST LOADED marks the snapshot the mixer loaded last. WHAT TO LOAD chooses the parts a snapshot changes. **ON THIS COMPUTER** keeps mixes as files on the computer.
 * **ROUTING**: sources for the headphones and monitor outputs, USB audio, and where the effects return to.
 * **CONFIGURE INPUTS**: which inputs are used, and starting presets for microphones and instruments. APPLY changes gain, low cut, EQ, compressor and pan. The condenser microphone preset switches on 48 V on inputs 1 and 2.
 * **FX SETTINGS**, **EQ OVERVIEW**, **SENDS OVERVIEW**: all channels at a glance.

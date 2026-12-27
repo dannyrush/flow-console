@@ -18,12 +18,11 @@ pub const SNAPSHOT_COUNT: usize = 15;
 pub struct Meters {
     /// One entry per input channel strip (7).
     pub channels: [Option<MeterReading>; 7],
-    /// Main bus left / right.
-    pub main: [Option<MeterReading>; 2],
-    /// MON1 and MON2.
-    pub monitors: [Option<MeterReading>; 2],
-    /// FX1 and FX2; only the one in `meter_effect` moves.
-    pub effects: [Option<MeterReading>; 2],
+    /// The output that is shown; the second one only for MAIN (left / right).
+    pub output: [Option<MeterReading>; 2],
+    /// How hard the compressor of each input, and last the limiter of the
+    /// output, works: 0 … 3.
+    pub reduction: [u8; 8],
 }
 
 pub struct FLOW8Controller {
@@ -56,9 +55,9 @@ pub struct FLOW8Controller {
     /// bus's own fader is (id, id). See [`FLOW8Controller::exact_level`].
     pub level_bytes: std::collections::HashMap<(u8, u8), u8>,
     /// Last raw meter values from the mixer; `meters` glides towards them.
-    pub meter_input: Option<[u8; 15]>,
-    /// The effect whose meter the mixer reports (0 or 1); there is room for one.
-    pub meter_effect: usize,
+    pub meter_input: Option<crate::service::ble_protocol::MeterUpdate>,
+    /// The output (BLE ID) whose meter the mixer reports.
+    pub meter_output: u8,
     pub meter_last_frame: Option<std::time::Instant>,
     /// When RESET was clicked once and waits for the confirming click.
     pub reset_armed_at: Option<std::time::Instant>,
@@ -175,7 +174,7 @@ impl FLOW8Controller {
             meters: Meters::default(),
             level_bytes: Default::default(),
             meter_input: None,
-            meter_effect: 0,
+            meter_output: crate::service::ble_protocol::OUT_MAIN,
             meter_last_frame: None,
             extras: Default::default(),
             tray: None,

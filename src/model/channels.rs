@@ -422,6 +422,15 @@ pub struct NineBandEQ {
     pub bands_synced: [bool; 9],
 }
 
+impl NineBandEQ {
+    pub fn gains(&self) -> [u8; 9] {
+        [
+            self.freq_62_hz, self.freq_125_hz, self.freq_250_hz, self.freq_500_hz, self.freq_1_khz,
+            self.freq_2_khz, self.freq_4_khz, self.freq_8_khz, self.freq_16_khz,
+        ]
+    }
+}
+
 impl Default for NineBandEQ {
     fn default() -> Self {
         Self {
