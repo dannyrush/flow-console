@@ -39,7 +39,7 @@ A USB cable is optional. When there is one, some controls are sent over it, and 
 
 ## Installing on Windows
 
-Download **FLOW-Console-Setup** from the [Releases](https://github.com/dannyrush/flow-console/releases) page and run it. It installs for the current user and needs no administrator. The installer is not signed, so Windows may warn about an unknown publisher.
+Download **FLOW-Console-Setup** from the [Releases](https://github.com/dannyrush/flow-console/releases) page and run it. It can install just for you, which needs no administrator, or for all users. The installer is not signed, so Windows may warn about an unknown publisher.
 
 **FLOW-Console-Portable** is a zip with the program alone: unpack it anywhere and run it. It keeps its settings in its own folder.
 

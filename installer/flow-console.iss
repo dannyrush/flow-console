@@ -24,8 +24,11 @@ AppPublisherURL={#Url}
 AppSupportURL={#Url}
 AppUpdatesURL={#Url}/releases
 VersionInfoVersion={#Version}
-; For the current user, so no administrator is needed.
+; Asks: only for me (no administrator needed) or for all users, in Program Files.
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog commandline
+; The program itself keeps its settings per user in both cases.
+UsedUserAreasWarning=no
 DefaultDirName={autopf}\{#Name}
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
