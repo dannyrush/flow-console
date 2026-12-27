@@ -980,6 +980,9 @@ fn restore_levels(id: u8, a: Levels, b: Levels, out: &mut Vec<Vec<u8>>) {
     }
 }
 
+/// Level byte of 0 dB.
+const LEVEL_0_DB: u8 = 191;
+
 /// Meter update: 15 level bytes (in the order of the request, a pair for
 /// stereo) and how hard each compressor or limiter works, two bits each.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -992,6 +995,16 @@ impl MeterUpdate {
     /// 0 (none) … 3 (strong) for inputs 0–6; 7 is the output.
     pub fn reduction(&self, channel: usize) -> u8 {
         (self.reduction >> (2 * channel)) as u8 & 3
+    }
+
+    /// Whether an input (0–6) or the output (7) reaches 0 dB.
+    pub fn clips(&self, channel: usize, stereo_output: bool) -> bool {
+        let values = match channel {
+            0..=3 => channel..channel + 1,
+            4..=6 => 2 * channel - 4..2 * channel - 2,
+            _ => 10..if stereo_output { 12 } else { 11 },
+        };
+        self.levels[values].iter().any(|&level| level >= LEVEL_0_DB)
     }
 
     /// Forgets the output until the mixer reports the newly chosen one.
@@ -1016,6 +1029,19 @@ pub(crate) mod tests {
         assert_eq!((m.reduction(0), m.reduction(1), m.reduction(7)), (0, 1, 3));
         m.clear_output();
         assert_eq!((m.reduction(1), m.reduction(7), m.levels[9], m.levels[10]), (1, 0, 9, 0));
+    }
+
+    #[test]
+    fn clipping_is_seen_on_either_side() {
+        let clips = |i: usize, stereo| {
+            let mut m = MeterUpdate { levels: [0; 15], reduction: 0 };
+            m.levels[i] = 191;
+            (0..8).filter(|&ch| m.clips(ch, stereo)).collect::<Vec<_>>()
+        };
+        let seen: Vec<_> = (0..12).map(|i| clips(i, true)).collect();
+        assert_eq!(seen, [[0], [1], [2], [3], [4], [4], [5], [5], [6], [6], [7], [7]]);
+        // The second value means nothing for an output that is mono.
+        assert!(clips(11, false).is_empty());
     }
 
     #[test]

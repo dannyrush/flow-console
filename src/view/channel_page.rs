@@ -125,7 +125,7 @@ fn left_panel<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Elem
 
     let controls = column![
         row![
-            knob_cell("GAIN", s.gain_synced || !has_pre, has_pre, gain.enabled(has_pre).meter(controller.meters.channels[ch as usize]).view(KNOB_MAX)),
+            knob_cell("GAIN", s.gain_synced || !has_pre, has_pre, gain.enabled(has_pre).meter(controller.meters.channels[ch as usize]).clip(controller.meters.dynamics(ch as usize).clip).view(KNOB_MAX)),
             knob_cell("LOW CUT", s.low_cut_synced || !has_pre, has_pre, low_cut.enabled(has_pre).view(KNOB_MAX)),
         ]
         .spacing(16)

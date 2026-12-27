@@ -87,7 +87,8 @@ pub const SOLO_YELLOW: Color = rgb(0xF5, 0xC5, 0x18);
 pub const PHANTOM_RED: Color = rgb(0xD8, 0x2E, 0x2E);
 pub const METER_GREEN: Color = rgb(0x2E, 0xD3, 0x5A);
 pub const METER_YELLOW: Color = rgb(0xF2, 0xC9, 0x1C);
-pub const REDUCTION_ORANGE: Color = rgb(0xF5, 0x86, 0x1C);
+/// The line that shows a working compressor or limiter.
+pub const REDUCTION: Color = rgb(0xFF, 0xE0, 0x2E);
 pub const METER_RED: Color = rgb(0xF0, 0x3A, 0x2E);
 /// Rims and the DONE button while the STAGE is being arranged.
 pub const EDIT_GREEN: Color = rgb(0x7E, 0xD3, 0x21);

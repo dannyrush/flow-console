@@ -20,6 +20,15 @@ use std::time::{Duration, Instant};
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(350);
 
+/// What the compressor (or limiter) of a channel does and whether it is too loud.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Dynamics {
+    /// How hard the signal is turned down: 0 … 3.
+    pub reduction: u8,
+    /// The signal reached 0 dB a moment ago.
+    pub clip: bool,
+}
+
 /// A meter reading normalised to 0.0 ..= 1.0 (1.0 = clip).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MeterReading {
@@ -163,15 +172,15 @@ pub struct Fader<F> {
     tick_color: Color,
     label_color: Color,
     meters: Vec<Option<MeterReading>>,
-    /// How hard the compressor or limiter works (0 … 3), above the meter.
-    reduction: u8,
+    /// A thin line next to the meter and a lamp above it.
+    dynamics: Dynamics,
     /// Clicks never move the cap, it only follows a drag or the wheel.
     steady: bool,
 }
 
 /// Long-throw fader. `position` is the exact level byte when the mixer has
 /// reported one (finer than the 0..=127 `value`). The meters are one bar per entry
-/// (1 = mono, 2 = stereo) and the gain reduction.
+/// (1 = mono, 2 = stereo) and what happens to the signal.
 pub fn fader<'a, M: 'a, F>(
     value: u8,
     position: Option<u8>,
@@ -179,7 +188,7 @@ pub fn fader<'a, M: 'a, F>(
     cap_line: Color,
     tick_color: Color,
     label_color: Color,
-    (meters, reduction): (Vec<Option<MeterReading>>, u8),
+    (meters, dynamics): (Vec<Option<MeterReading>>, Dynamics),
 ) -> Element<'a, M>
 where
     F: Fn(u8) -> M + 'a,
@@ -194,7 +203,7 @@ where
         tick_color,
         label_color,
         meters,
-        reduction,
+        dynamics,
         steady: false,
     })
     .width(Length::Fill)
@@ -214,7 +223,7 @@ fn steady<F>(position: u8, on_change: F) -> Fader<F> {
         tick_color: style::WHITE,
         label_color: style::WHITE,
         meters: Vec::new(),
-        reduction: 0,
+        dynamics: Dynamics::default(),
         steady: true,
     }
 }
@@ -244,6 +253,10 @@ struct FaderGeometry {
     meter_w: f32,
 }
 
+/// Room for the thin line of the compressor next to the meter.
+const REDUCTION_ROOM: f32 = 6.0;
+/// Part of the meter height the line fills at most.
+const REDUCTION_SHARE: f32 = 0.5;
 const TICK_GAP: f32 = 6.0;
 const LABEL_ROOM: f32 = 24.0;
 
@@ -415,7 +428,7 @@ where
         if g.labels {
             let left = g.track_x + TICK_GAP + g.tick_len;
             for (position, name) in TICK_LABELS {
-                let at = Point::new((left + g.meter_x) / 2.0, self.position_to_y(&g, position as f32));
+                let at = Point::new((left + g.meter_x - REDUCTION_ROOM) / 2.0, self.position_to_y(&g, position as f32));
                 label(&mut frame, name, at, 11.0, self.label_color);
             }
         }
@@ -430,7 +443,11 @@ where
         }
         if !self.meters.is_empty() {
             let lamp = Path::rounded_rectangle(Point::new(g.meter_x, top), Size::new(bounds.width - g.meter_x, LAMP - 3.0), 2.0.into());
-            frame.fill(&lamp, reduction_color(self.reduction).unwrap_or(style::BLACK));
+            frame.fill(&lamp, if self.dynamics.clip { style::METER_RED } else { style::BLACK });
+            // From the top down, the way the signal is turned down.
+            let height = (g.bottom + 14.0 - top - LAMP) * REDUCTION_SHARE * self.dynamics.reduction.min(3) as f32 / 3.0;
+            let line = Point::new(g.meter_x - REDUCTION_ROOM, top + LAMP);
+            frame.fill_rectangle(line, Size::new(3.0, height), style::REDUCTION);
         }
 
         vec![frame.into_geometry()]
@@ -444,16 +461,6 @@ where
         } else {
             mouse::Interaction::default()
         }
-    }
-}
-
-/// Colour for a working compressor or limiter, stronger from 1 to 3.
-fn reduction_color(reduction: u8) -> Option<Color> {
-    match reduction {
-        0 => None,
-        1 => Some(style::METER_YELLOW),
-        2 => Some(style::REDUCTION_ORANGE),
-        _ => Some(style::METER_RED),
     }
 }
 
@@ -647,7 +654,7 @@ pub struct Knob<F> {
     scale: KnobScale,
     look: KnobLook,
     meter: Option<MeterReading>,
-    reduction: u8,
+    dynamics: Dynamics,
 }
 
 impl<F> Knob<F> {
@@ -663,7 +670,7 @@ impl<F> Knob<F> {
             scale: KnobScale::Linear,
             look: KnobLook::default(),
             meter: None,
-            reduction: 0,
+            dynamics: Dynamics::default(),
         }
     }
 
@@ -689,9 +696,16 @@ impl<F> Knob<F> {
         self
     }
 
-    /// Lights up while the compressor or limiter works (0 … 3).
+    /// A thin line that grows from the end of the ring while the compressor or
+    /// limiter works.
     pub fn reduction(mut self, reduction: u8) -> Self {
-        self.reduction = reduction;
+        self.dynamics.reduction = reduction;
+        self
+    }
+
+    /// Red lamp while the signal is too loud.
+    pub fn clip(mut self, clip: bool) -> Self {
+        self.dynamics.clip = clip;
         self
     }
 
@@ -829,8 +843,12 @@ where
                 }
             }
         }
-        if let Some(color) = reduction_color(self.reduction) {
-            frame.fill(&Path::circle(Point::new(c.x, c.y - r * 0.42), (r * 0.08).max(3.5)), color);
+        if self.dynamics.reduction > 0 {
+            let share = REDUCTION_SHARE * self.dynamics.reduction.min(3) as f32 / 3.0;
+            arc_at(ring_r - ring_w / 2.0 - r * 0.14, r * 0.04, 1.0 - share, 1.0, style::REDUCTION);
+        }
+        if self.dynamics.clip {
+            frame.fill(&Path::circle(Point::new(c.x, c.y - r * 0.42), (r * 0.08).max(3.5)), style::METER_RED);
         }
 
         let size = (r * 0.26).clamp(11.0, 18.0);
@@ -1060,7 +1078,7 @@ mod tests {
             tick_color: Color::WHITE,
             label_color: Color::WHITE,
             meters: vec![None],
-            reduction: 0,
+            dynamics: Dynamics::default(),
             steady: false,
         };
         let g = f.geometry(Size::new(120.0, 400.0));

@@ -176,6 +176,7 @@ fn knob(controller: &FLOW8Controller, i: usize) -> Element<'_, InterfaceMessage>
         .look(look)
         .meter(controller.meters.channels[i])
         .reduction(controller.meters.reduction[i])
+        .clip(controller.meters.dynamics(i).clip)
         .view(KNOB_MAX)
 }
 

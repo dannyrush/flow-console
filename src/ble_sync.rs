@@ -257,6 +257,7 @@ fn choose_output_meter(controller: &mut FLOW8Controller) {
     {
         controller.meter_output = output;
         controller.meters.output = Default::default();
+        controller.meters.clipped[7] = None;
         if let Some(update) = &mut controller.meter_input {
             update.clear_output();
         }
@@ -625,6 +626,12 @@ fn animate_meters(controller: &mut FLOW8Controller) {
     m.output[0] = glide(m.output[0], v[10], dt);
     m.output[1] = if controller.meter_output == proto::OUT_MAIN { glide(m.output[1], v[11], dt) } else { None };
     m.reduction = std::array::from_fn(|i| update.reduction(i));
+    let stereo = controller.meter_output == proto::OUT_MAIN;
+    for (i, clipped) in m.clipped.iter_mut().enumerate() {
+        if update.clips(i, stereo) {
+            *clipped = Some(now);
+        }
+    }
 }
 
 /// Disconnects a live session, if any.

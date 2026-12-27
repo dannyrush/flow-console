@@ -470,6 +470,7 @@ fn animate_demo_meters(controller: &mut FLOW8Controller) {
         update(slot, level);
     }
     let step = (t * 0.3) as u8;
+    controller.meters.clipped[2] = Some(std::time::Instant::now());
     controller.meters.reduction = std::array::from_fn(|i| if i % 3 == 1 { 1 + (step + i as u8) % 3 } else { 0 });
 }
 

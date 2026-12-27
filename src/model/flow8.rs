@@ -8,10 +8,13 @@ use super::channels::{
     AudioConnection, Bus, BusType, Channel, ChannelType, FxSlot, PhantomPower, PhantomPowerType,
 };
 use super::page::{MixTarget, Page};
-use crate::view::controls::MeterReading;
+use crate::view::controls::{Dynamics, MeterReading};
 use crate::service::ble::{BleConnection, BleEvent, BleStatus};
 
 pub const SNAPSHOT_COUNT: usize = 15;
+
+/// How long the lamp stays on after the signal was too loud.
+const CLIP_HOLD: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Meter readings shown next to the faders.
 #[derive(Debug, Clone, Default)]
@@ -23,6 +26,15 @@ pub struct Meters {
     /// How hard the compressor of each input, and last the limiter of the
     /// output, works: 0 … 3.
     pub reduction: [u8; 8],
+    /// When each of them was last too loud.
+    pub clipped: [Option<std::time::Instant>; 8],
+}
+
+impl Meters {
+    pub fn dynamics(&self, i: usize) -> Dynamics {
+        let clip = self.clipped[i].is_some_and(|t| t.elapsed() < CLIP_HOLD);
+        Dynamics { reduction: self.reduction[i], clip }
+    }
 }
 
 pub struct FLOW8Controller {

@@ -30,13 +30,14 @@ The tabs at the top choose the layer that the channel faders control: **MAIN**, 
 * Drag a fader to move it. The mouse wheel moves it in small steps.
 * Click the name of a channel or bus to open its page.
 * The meters show the signal of the inputs, MAIN, MON1, MON2, FX1 and FX2. They follow the mixer with a short delay, because the mixer only reports levels a few times per second.
-* The lamp above a meter lights up while the compressor of the channel, or the limiter of the output, turns the signal down: yellow a little, orange more, red a lot.
+* The thin yellow line next to a meter grows from the top while the compressor of the channel, or the limiter of the output, turns the signal down. It has three steps.
+* The lamp above a meter turns red when the signal reaches 0 dB, which is too loud. The mixer reports levels only a few times per second, so very short peaks can be missed.
 * An orange dot marks a value the mixer has not reported yet.
 * The **PHONES** fader and the knob on the mixer set the same level. The knob counts from the last value set, so the two can end up in different positions.
 
 ## 3. STAGE
 
-One big knob per channel for the chosen layer, meant for quick changes during a performance. The coloured line inside the ring is the level meter; the dot above the name is the compressor lamp. **EDIT** lets you drag the knobs to where you want them, **GRID ALIGN** puts them back in rows and **DONE** ends editing.
+One big knob per channel for the chosen layer, meant for quick changes during a performance. The coloured line inside the ring is the level meter; the thin yellow line next to it is the compressor, and a red dot means too loud. **EDIT** lets you drag the knobs to where you want them, **GRID ALIGN** puts them back in rows and **DONE** ends editing.
 
 ## 4. Channel page
 

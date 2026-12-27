@@ -50,6 +50,7 @@ fn level_knob<'a>(controller: &FLOW8Controller, bus: &Bus) -> Element<'a, Interf
     let exact = controller.exact_level(output, output, level);
     Knob::level(level, exact, level_text(level, exact), move |v| InterfaceMessage::BusLevel(bus_idx, bus_id, v))
         .meter(controller.meters.output[0])
+        .clip(controller.meters.dynamics(7).clip)
         .view(KNOB_MAX)
 }
 

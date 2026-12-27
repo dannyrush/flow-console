@@ -223,7 +223,7 @@ fn channel_strip<'a>(
 
     let fader_area = container(
         column![
-            container(fader(value, exact, target_message(target, ch), cap_line, style::WHITE, text_color, (vec![meter], controller.meters.reduction[index])))
+            container(fader(value, exact, target_message(target, ch), cap_line, style::WHITE, text_color, (vec![meter], controller.meters.dynamics(index))))
                 .height(Fill)
                 .padding([12, 7]),
             row![unsynced_dot(synced && channel.mute_synced && channel.solo_synced), text(shown_level(controller, value, exact)).size(12).font(BOLD).color(text_color)]
@@ -353,7 +353,7 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
                 cap_color(target),
                 style::WHITE,
                 style::WHITE,
-                (meters, controller.meters.reduction[7]),
+                (meters, controller.meters.dynamics(7)),
             ))
             .height(Fill)
             .padding([12, 12]),
