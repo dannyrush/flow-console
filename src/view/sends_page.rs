@@ -80,7 +80,7 @@ fn build_channel_sends(channel: &Channel) -> Element<'_, InterfaceMessage> {
     .width(Fill);
 
     container(content)
-        .style(container::rounded_box)
+        .style(super::style::rounded_bg(super::style::SIDEBAR_BG, 4.0))
         .width(Fill)
         .padding(2)
         .into()

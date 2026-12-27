@@ -1,10 +1,6 @@
 # Cargo build artifacts
 target/
 
-# Generated calibration data
-calibration-data/
-calibration-logs/
-
 # Scratch / temporary
 ignore/
 *.log
@@ -14,3 +10,13 @@ ignore/
 
 # MSVC Windows builds of rustc generate these, which store debugging information
 *.pdb
+.backup-original/
+/*.exe
+
+# Personal settings, kept beside the program
+flow8-settings.json
+
+# Other people's work, used only for reference
+/FLOW.apk
+/WIP/
+/screensh/

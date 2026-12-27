@@ -4,26 +4,13 @@ use crate::model::{
     message::InterfaceMessage,
 };
 use crate::view::widgets::{sync_label, v_slider, h_slider, format_level, format_percent, UNSYNCED_COLOR};
+use crate::view::{form::BUTTON_HEIGHT, style, top_bar::centered};
 use iced::{
     widget::{button, column, container, row, text, tooltip, Column, Row, Space},
     Center, Element, Fill,
 };
 
 const FX_BUS_FADER_HEIGHT: f32 = 220.0;
-
-const TOGGLE_ON_COLOR: iced::Color = iced::Color {
-    r: 0.6,
-    g: 0.3,
-    b: 0.9,
-    a: 1.0,
-};
-
-const MUTE_COLOR: iced::Color = iced::Color {
-    r: 0.9,
-    g: 0.2,
-    b: 0.2,
-    a: 1.0,
-};
 
 pub fn view_fx(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
     let fx_buses: Vec<&Bus> = controller.buses.iter().filter(|b| b.bus_type == BusType::Fx).collect();
@@ -96,7 +83,7 @@ fn build_fx_slot_column(fx: &FxSlot) -> Element<'_, InterfaceMessage> {
     .spacing(2);
 
     container(content)
-        .style(container::rounded_box)
+        .style(style::rounded_bg(style::SIDEBAR_BG, 4.0))
         .width(Fill)
         .padding(2)
         .into()
@@ -124,22 +111,18 @@ fn build_fx_bus_fader(bus: Option<&Bus>) -> Element<'_, InterfaceMessage> {
     }
 }
 
-fn build_mute_btn(fx_muted: bool) -> Element<'static, InterfaceMessage> {
-    let label = if fx_muted { "FX MUTED" } else { "FX MUTE" };
-    let btn = button(text(label).size(12).center())
-        .on_press(InterfaceMessage::FxMute)
-        .padding([8, 20])
-        .width(180);
-    if fx_muted {
-        btn.style(move |theme, status| {
-            let mut style = button::danger(theme, status);
-            style.background = Some(iced::Background::Color(MUTE_COLOR));
-            style
-        })
+fn wide_button(label: &'static str, message: InterfaceMessage, on: bool) -> Element<'static, InterfaceMessage> {
+    button(centered(label, 13.0))
+        .on_press(message)
+        .width(180)
+        .height(BUTTON_HEIGHT)
+        .padding(0)
+        .style(style::toggle(on, style::MUTE_RED))
         .into()
-    } else {
-        btn.style(button::secondary).into()
-    }
+}
+
+fn build_mute_btn(fx_muted: bool) -> Element<'static, InterfaceMessage> {
+    wide_button(if fx_muted { "FX MUTED" } else { "FX MUTE" }, InterfaceMessage::FxMute, fx_muted)
 }
 
 fn build_preset_grid(fx: &FxSlot) -> Element<'_, InterfaceMessage> {
@@ -156,20 +139,12 @@ fn build_preset_grid(fx: &FxSlot) -> Element<'_, InterfaceMessage> {
             let preset = &presets[idx];
             let is_selected = idx == current;
 
-            let label = column![text(preset.name).size(11)].align_x(Center);
-
-            let btn = if is_selected {
-                button(label)
-                    .padding([8, 4])
-                    .width(Fill)
-                    .style(button::primary)
-            } else {
-                button(label)
-                    .on_press(InterfaceMessage::FxPreset(fx_id, idx as u8))
-                    .padding([8, 4])
-                    .width(Fill)
-                    .style(button::secondary)
-            };
+            let btn = button(centered(preset.name, 12.0))
+                .on_press_maybe((!is_selected).then_some(InterfaceMessage::FxPreset(fx_id, idx as u8)))
+                .width(Fill)
+                .height(BUTTON_HEIGHT)
+                .padding(0)
+                .style(style::toggle(is_selected, style::ACCENT_YELLOW));
 
             buttons.push(btn.into());
         }
@@ -197,39 +172,16 @@ fn build_param2_toggle<'a>(
     is_on: bool,
     is_synced: bool,
 ) -> Element<'a, InterfaceMessage> {
-    let off_btn = if !is_on {
-        button(text(off_label).size(12).center())
-            .padding([8, 12])
+    let side = |label: &'a str, value: u8, selected: bool| {
+        button(centered(label, 13.0))
+            .on_press_maybe((!selected).then_some(InterfaceMessage::FxParam2(fx_id, value)))
             .width(Fill)
-            .style(move |theme, status| {
-                let mut style = button::primary(theme, status);
-                style.background = Some(iced::Background::Color(TOGGLE_ON_COLOR));
-                style
-            })
-    } else {
-        button(text(off_label).size(12).center())
-            .on_press(InterfaceMessage::FxParam2(fx_id, 0))
-            .padding([8, 12])
-            .width(Fill)
-            .style(button::secondary)
+            .height(BUTTON_HEIGHT)
+            .padding(0)
+            .style(style::toggle(selected, style::FX_PURPLE))
     };
-
-    let on_btn = if is_on {
-        button(text(on_label).size(12).center())
-            .padding([8, 12])
-            .width(Fill)
-            .style(move |theme, status| {
-                let mut style = button::primary(theme, status);
-                style.background = Some(iced::Background::Color(TOGGLE_ON_COLOR));
-                style
-            })
-    } else {
-        button(text(on_label).size(12).center())
-            .on_press(InterfaceMessage::FxParam2(fx_id, 127))
-            .padding([8, 12])
-            .width(Fill)
-            .style(button::secondary)
-    };
+    let off_btn = side(off_label, 0, !is_on);
+    let on_btn = side(on_label, 127, is_on);
 
     let sync_dot = if is_synced {
         text("")
@@ -245,17 +197,13 @@ fn build_param2_toggle<'a>(
 }
 
 fn build_tap_tempo_btn() -> Element<'static, InterfaceMessage> {
-    let tap_btn = button(text("FX 2 TAP TEMPO").size(12).center())
-        .on_press(InterfaceMessage::TapTempo)
-        .padding([8, 20])
-        .width(180)
-        .style(button::secondary);
+    let tap_btn = wide_button("FX 2 TAP TEMPO", InterfaceMessage::TapTempo, false);
 
     tooltip(
         tap_btn,
         container(text("Tap repeatedly to set FX2 tempo.\nOnly works with delay/echo presets (1-12).").size(10))
             .padding(6)
-            .style(container::rounded_box),
+            .style(style::bg(iced::Color::from_rgb8(0x10, 0x10, 0x10))),
         tooltip::Position::Top,
     )
     .gap(4)

@@ -79,7 +79,7 @@ fn build_channel_eq(channel: &Channel) -> Element<'_, InterfaceMessage> {
     .width(Fill);
 
     container(content)
-        .style(container::rounded_box)
+        .style(super::style::rounded_bg(super::style::SIDEBAR_BG, 4.0))
         .width(Fill)
         .padding(2)
         .into()
@@ -162,7 +162,7 @@ fn build_bus_eq(bus: &Bus) -> Element<'_, InterfaceMessage> {
     .width(Fill);
 
     container(content)
-        .style(container::rounded_box)
+        .style(super::style::rounded_bg(super::style::SIDEBAR_BG, 4.0))
         .width(Fill)
         .padding(2)
         .into()

@@ -1,27 +1,98 @@
 use core::fmt;
 
+use super::channels::{BusIdx, ChannelId};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    DeviceSelect,
+    /// Main fader view (all channels + selected bus master).
     Mixer,
+    /// Knob-based performance view.
+    Stage,
+    /// Detail view of one input channel (gain, low cut, comp, 4-band EQ).
+    Channel(ChannelId),
+    /// Detail view of one output bus (limiter, 9-band EQ).
+    Bus(BusIdx),
+    // Pages reachable from the setup menu (gear icon).
+    Snapshots,
+    Routing,
+    Inputs,
+    Fx,
     Eq,
     Sends,
-    Fx,
-    Snapshots,
     Settings,
+}
+
+impl Page {
+    /// Pages listed in the setup side menu.
+    pub const SETUP_PAGES: [Page; 7] =
+        [Page::Snapshots, Page::Routing, Page::Inputs, Page::Fx, Page::Eq, Page::Sends, Page::Settings];
+
+    pub fn is_setup_page(&self) -> bool {
+        Self::SETUP_PAGES.contains(self)
+    }
 }
 
 impl fmt::Display for Page {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match *self {
-            Page::DeviceSelect => "Device",
-            Page::Mixer => "Mixer",
-            Page::Eq => "EQ",
-            Page::Sends => "Sends",
-            Page::Fx => "FX",
-            Page::Snapshots => "Snapshots",
-            Page::Settings => "Settings",
+            Page::Mixer => "MIXER",
+            Page::Stage => "STAGE",
+            Page::Channel(_) => "CHANNEL",
+            Page::Bus(_) => "BUS",
+            Page::Snapshots => "MIXER SNAPSHOTS",
+            Page::Routing => "ROUTING",
+            Page::Inputs => "CONFIGURE INPUTS",
+            Page::Fx => "FX SETTINGS",
+            Page::Eq => "EQ OVERVIEW",
+            Page::Sends => "SENDS OVERVIEW",
+            Page::Settings => "PREFERENCES",
         };
         write!(f, "{}", text)
+    }
+}
+
+/// Which bus the channel faders currently control (the coloured tabs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MixTarget {
+    #[default]
+    Main,
+    Mon1,
+    Mon2,
+    Fx1,
+    Fx2,
+}
+
+impl MixTarget {
+    pub const TABS: [MixTarget; 5] = [MixTarget::Fx1, MixTarget::Fx2, MixTarget::Mon1, MixTarget::Mon2, MixTarget::Main];
+
+    /// Index into `FLOW8Controller::buses`.
+    pub fn bus_index(&self) -> BusIdx {
+        match self {
+            MixTarget::Main => 0,
+            MixTarget::Mon1 => 1,
+            MixTarget::Mon2 => 2,
+            MixTarget::Fx1 => 3,
+            MixTarget::Fx2 => 4,
+        }
+    }
+
+    pub fn tab_label(&self) -> &'static str {
+        match self {
+            MixTarget::Main => "MAIN",
+            MixTarget::Mon1 => "MON1",
+            MixTarget::Mon2 => "MON2",
+            MixTarget::Fx1 => "FX1",
+            MixTarget::Fx2 => "FX2",
+        }
+    }
+
+    pub fn master_label(&self) -> &'static str {
+        match self {
+            MixTarget::Main => "MAIN OUT",
+            MixTarget::Mon1 => "MONITOR 1",
+            MixTarget::Mon2 => "MONITOR 2",
+            MixTarget::Fx1 => "EFFECT 1",
+            MixTarget::Fx2 => "EFFECT 2",
+        }
     }
 }

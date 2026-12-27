@@ -46,7 +46,7 @@ where
         slider(range, value, on_change).width(iced::Fill),
         container(text(tip).size(10))
             .padding(4)
-            .style(container::rounded_box),
+            .style(super::style::bg(iced::Color::from_rgb8(0x10, 0x10, 0x10))),
         tooltip::Position::Top,
     )
     .gap(4)
@@ -67,7 +67,7 @@ where
         vertical_slider(range, value, on_change).height(height),
         container(text(tip).size(10))
             .padding(4)
-            .style(container::rounded_box),
+            .style(super::style::bg(iced::Color::from_rgb8(0x10, 0x10, 0x10))),
         tooltip::Position::Right,
     )
     .gap(4)
@@ -153,4 +153,13 @@ pub fn format_limiter(cc: u8) -> String {
     } else {
         format!("{:.1} dB", db)
     }
+}
+
+/// A tooltip above a control.
+pub fn hint<'a>(
+    control: impl Into<Element<'a, crate::model::message::InterfaceMessage>>,
+    content: &str,
+) -> Element<'a, crate::model::message::InterfaceMessage> {
+    let tip = crate::view::top_bar::tip_box(content.to_string());
+    iced::widget::tooltip(control, tip, iced::widget::tooltip::Position::Top).into()
 }

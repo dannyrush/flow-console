@@ -1,103 +1,84 @@
-use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
-use iced::Theme;
-use midir::{MidiInputConnection, MidiOutputConnection};
+use midir::MidiOutputConnection;
 
 use super::channels::{
     AudioConnection, Bus, BusType, Channel, ChannelType, FxSlot, PhantomPower, PhantomPowerType,
 };
-use super::page::Page;
-use crate::service::ble::{BleConnection, BleStatus};
-#[cfg(any(debug_assertions, feature = "dev-tools"))]
-use crate::service::sysex_calibration::CalibrationState;
+use super::page::{MixTarget, Page};
+use crate::view::controls::MeterReading;
+use crate::service::ble::{BleConnection, BleEvent, BleStatus};
 
 pub const SNAPSHOT_COUNT: usize = 15;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SyncInterval {
-    Never,
-    Secs30,
-    Min1,
-    Min2,
-    Min5,
-    Min10,
-    Min15,
-}
-
-impl SyncInterval {
-    pub const ALL: &'static [SyncInterval] = &[
-        SyncInterval::Never,
-        SyncInterval::Secs30,
-        SyncInterval::Min1,
-        SyncInterval::Min2,
-        SyncInterval::Min5,
-        SyncInterval::Min10,
-        SyncInterval::Min15,
-    ];
-
-    pub fn as_secs(&self) -> Option<u64> {
-        match self {
-            SyncInterval::Never => None,
-            SyncInterval::Secs30 => Some(30),
-            SyncInterval::Min1 => Some(60),
-            SyncInterval::Min2 => Some(120),
-            SyncInterval::Min5 => Some(300),
-            SyncInterval::Min10 => Some(600),
-            SyncInterval::Min15 => Some(900),
-        }
-    }
-}
-
-impl fmt::Display for SyncInterval {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SyncInterval::Never => write!(f, "Never"),
-            SyncInterval::Secs30 => write!(f, "30s"),
-            SyncInterval::Min1 => write!(f, "1 min"),
-            SyncInterval::Min2 => write!(f, "2 min"),
-            SyncInterval::Min5 => write!(f, "5 min"),
-            SyncInterval::Min10 => write!(f, "10 min"),
-            SyncInterval::Min15 => write!(f, "15 min"),
-        }
-    }
+/// Meter readings shown next to the faders.
+#[derive(Debug, Clone, Default)]
+pub struct Meters {
+    /// One entry per input channel strip (7).
+    pub channels: [Option<MeterReading>; 7],
+    /// Main bus left / right.
+    pub main: [Option<MeterReading>; 2],
 }
 
 pub struct FLOW8Controller {
     pub current_page: Page,
-    pub theme: Theme,
     pub midi_conn: Option<MidiOutputConnection>,
-    pub midi_input_conn: Option<MidiInputConnection<()>>,
-    pub connected_device_name: Option<String>,
-    pub connection_error: Option<String>,
     pub channels: Vec<Channel>,
     pub buses: Vec<Bus>,
     pub fx_slots: Vec<FxSlot>,
-    pub sysex_receiver: Option<mpsc::Receiver<Vec<u8>>>,
-    pub last_sysex_dump: Option<Vec<u8>>,
     pub ble_status: BleStatus,
     pub ble_status_receiver: Option<mpsc::Receiver<BleStatus>>,
     pub ble_available: bool,
     pub ble_connection: Arc<Mutex<Option<BleConnection>>>,
     pub tick_counter: u32,
-    pub ble_last_click: Option<Instant>,
-    pub sync_last_click: Option<Instant>,
-    pub sync_interval: SyncInterval,
-    pub last_sync_time: Option<Instant>,
     pub snapshot_names: Vec<Option<String>>,
-    pub snapshot_names_receiver: Option<mpsc::Receiver<Vec<Option<String>>>>,
+    pub ble_event_receiver: Option<mpsc::Receiver<BleEvent>>,
+    /// Becomes true once the BLE link is ready or the user chose USB only;
+    /// until then the connection screen is shown.
+    pub ble_gate_passed: bool,
+    /// When each BLE parameter (cmd, id, dst) was last sent by us, to ignore
+    /// the mixer's echo while a control is being dragged.
+    pub ble_recent: std::collections::HashMap<(u8, u8, u8), Instant>,
     pub fx_muted: bool,
     pub snapshot_resync_at: Option<Instant>,
-    #[cfg(any(debug_assertions, feature = "dev-tools"))]
-    pub calibration: CalibrationState,
+    /// Bus the channel faders currently control (coloured tabs in the top bar).
+    pub mix_target: MixTarget,
+    /// Live meter readings. `None` until a meter source (BLE stream) is available.
+    pub meters: Meters,
+    /// Exact level bytes reported by the mixer, by (source, output) BLE ID; a
+    /// bus's own fader is (id, id). See [`FLOW8Controller::exact_level`].
+    pub level_bytes: std::collections::HashMap<(u8, u8), u8>,
+    /// Last raw meter values from the mixer; `meters` glides towards them.
+    pub meter_input: Option<[u8; 15]>,
+    pub meter_last_frame: Option<std::time::Instant>,
+    /// When RESET was clicked once and waits for the confirming click.
+    pub reset_armed_at: Option<std::time::Instant>,
+    pub extras: crate::extras::Extras,
+    /// The icon next to the clock, while the preference is on.
+    pub tray: Option<crate::tray::Tray>,
+    /// Windows did not accept the icon; not tried again.
+    pub tray_failed: bool,
+    /// The window is closed and only the tray icon is left.
+    pub in_tray: bool,
+    /// Started with FLOW8_DEMO=1: no device required, simulated meters.
+    pub demo_mode: bool,
 }
 
 const CHANNEL_RANGE: RangeInclusive<u8> = 0..=6;
 const BUS_RANGE: RangeInclusive<u8> = 7..=11;
 
 impl FLOW8Controller {
+    /// The mixer's exact byte behind the level `cc`, unless the level has
+    /// changed since it was reported.
+    pub fn exact_level(&self, source: u8, output: u8, cc: u8) -> Option<u8> {
+        self.level_bytes
+            .get(&(source, output))
+            .copied()
+            .filter(|b| crate::service::ble_protocol::level_byte_to_cc(*b) == cc)
+    }
+
     pub fn mark_all_synced(&mut self) {
         for ch in &mut self.channels {
             ch.mark_all_synced();
@@ -122,6 +103,7 @@ impl FLOW8Controller {
         }
     }
 
+    #[cfg(test)]
     pub fn is_globally_synced(&self) -> bool {
         self.channels.iter().all(|c| c.is_all_synced())
             && self.buses.iter().all(|b| b.is_all_synced())
@@ -130,12 +112,8 @@ impl FLOW8Controller {
 
     pub fn new() -> FLOW8Controller {
         FLOW8Controller {
-            current_page: Page::DeviceSelect,
-            theme: Theme::Dark,
+            current_page: Page::Mixer,
             midi_conn: None,
-            midi_input_conn: None,
-            connected_device_name: None,
-            connection_error: None,
             channels: CHANNEL_RANGE
                 .map(|c_id| Channel {
                     id: c_id,
@@ -172,23 +150,28 @@ impl FLOW8Controller {
                 })
                 .collect(),
             fx_slots: vec![FxSlot::new(0), FxSlot::new(1)],
-            sysex_receiver: None,
-            last_sysex_dump: None,
             ble_status: BleStatus::Unavailable,
             ble_status_receiver: None,
             ble_available: false,
             ble_connection: Arc::new(Mutex::new(None)),
             tick_counter: 0,
-            ble_last_click: None,
-            sync_last_click: None,
-            sync_interval: SyncInterval::Min2,
-            last_sync_time: None,
+            reset_armed_at: None,
             snapshot_names: vec![None; SNAPSHOT_COUNT],
-            snapshot_names_receiver: None,
+            ble_event_receiver: None,
+            ble_gate_passed: false,
+            ble_recent: std::collections::HashMap::new(),
             fx_muted: false,
             snapshot_resync_at: None,
-            #[cfg(any(debug_assertions, feature = "dev-tools"))]
-            calibration: CalibrationState::new(),
+            mix_target: MixTarget::Main,
+            meters: Meters::default(),
+            level_bytes: Default::default(),
+            meter_input: None,
+            meter_last_frame: None,
+            extras: Default::default(),
+            tray: None,
+            tray_failed: false,
+            in_tray: false,
+            demo_mode: false,
         }
     }
 }

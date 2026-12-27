@@ -1,29 +1,32 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 pub mod logger;
+mod ble_sync;
+mod extras;
 mod model;
 pub mod service;
+mod tray;
 mod view;
 
 use view::{
-    device_select_page::view_device_select, eq_page::view_eq,
-    fx_page::view_fx, mixer_page::view_mixer,
-    nav_bar::view_nav_bar, sends_page::view_sends, settings_page::view_settings,
-    snapshots_page::view_snapshots,
+    bus_page::view_bus, channel_page::view_channel,
+    eq_page::view_eq, fx_page::view_fx, inputs_page::view_inputs, mixer_page::view_mixer, routing_page::view_routing, sends_page::view_sends,
+    settings_page::view_settings, setup_page::view_setup, snapshots_page::view_snapshots,
+    stage_page::view_stage, style, top_bar::view_top_bar,
 };
 use image::load_from_memory;
 use service::ble;
-use service::midi::{
-    connect_input_device, connect_to_device, create_sysex_channel, list_midi_input_devices,
-    list_midi_output_devices, send_cc,
-};
+use service::midi::{connect_to_device, list_midi_output_devices, send_cc};
 use service::midi_mapper::match_midi_command;
-use service::sysex_parser;
-use model::{flow8::FLOW8Controller, message::InterfaceMessage, page::Page};
+use model::{
+    flow8::FLOW8Controller,
+    message::InterfaceMessage,
+    page::{MixTarget, Page},
+};
 
 use iced::{
     widget::{column, scrollable},
-    window, Element, Fill, Size, Subscription, Theme,
+    window, Element, Fill, Size, Subscription, Task, Theme,
 };
 
 fn open_url(url: &str) {
@@ -48,10 +51,11 @@ fn clipboard_cmd() -> &'static str {
     }
 }
 
-const APPLICATION_NAME: &str = "FLOW 8 MIDI Controller";
-const PREFERRED_WIDTH: f32 = 1200.0;
-const PREFERRED_HEIGHT: f32 = 700.0;
-const MIN_WIDTH: f32 = 800.0;
+const APPLICATION_NAME: &str = "FLOW Console";
+const DEMO_NAME: &str = "FLOW Console (demo)";
+const PREFERRED_WIDTH: f32 = 1120.0;
+const PREFERRED_HEIGHT: f32 = 680.0;
+const MIN_WIDTH: f32 = 900.0;
 const MIN_HEIGHT: f32 = 500.0;
 static ICON: &[u8] = include_bytes!("../resources/icon.ico");
 
@@ -118,29 +122,125 @@ fn boot() -> FLOW8Controller {
         log!("[APP] No BLE adapter — auto-sync unavailable");
     }
 
+    if demo_requested() {
+        log!("[APP] Demo mode: no device connection, simulated meters");
+        controller.demo_mode = true;
+        controller.current_page = demo_start_page();
+        controller.mix_target = match std::env::var("FLOW8_MIX").as_deref() {
+            Ok("fx1") => MixTarget::Fx1,
+            Ok("fx2") => MixTarget::Fx2,
+            Ok("mon1") => MixTarget::Mon1,
+            Ok("mon2") => MixTarget::Mon2,
+            _ => MixTarget::Main,
+        };
+        controller.mark_all_synced();
+        controller.extras = extras::Extras::demo();
+        demo_variant(&mut controller);
+        controller.ble_status = match std::env::var("FLOW8_PAGE").as_deref() {
+            Ok("pairing") => ble::BleStatus::WaitingForPair,
+            Ok("searching") => ble::BleStatus::Scanning,
+            Ok("notfound") => ble::BleStatus::Error,
+            _ => controller.ble_status,
+        };
+        return controller;
+    }
+
+    controller.extras = extras::Extras::load();
     try_connect_flow8(&mut controller);
     controller
 }
 
-fn theme(state: &FLOW8Controller) -> Theme {
-    state.theme.clone()
+/// Demo mode only: FLOW8_VARIANT=edit,parametric,library,… opens a page in one
+/// of its other states.
+fn demo_variant(controller: &mut FLOW8Controller) {
+    use extras::{Extra, Pref};
+    for variant in std::env::var("FLOW8_VARIANT").unwrap_or_default().split(',') {
+        let message = match variant {
+            "edit" => Extra::StageEdit,
+            "parametric" => Extra::Toggle(Pref::Parametric),
+            "library" => Extra::ShowLibrary(true),
+            "snapshot" => Extra::SnapshotPick(0),
+            "nomute" => Extra::Toggle(Pref::ShowMute),
+            "known" => {
+                controller.extras.prefs.connected_before = true;
+                continue;
+            }
+            "exits" => Extra::Toggle(Pref::CloseToTray),
+            "nodb" => Extra::Toggle(Pref::Decibel),
+            "off" => Extra::Slot(2, service::ble_protocol::ChannelSlot::default()),
+            _ => continue,
+        };
+        extras::update(controller, message);
+    }
+    controller.snapshot_names[0] = Some("KONCERT".into());
+    controller.snapshot_names[1] = Some("PRÓBA".into());
+}
+
+/// Demo mode only: FLOW8_PAGE=stage | channel:N | bus:N | settings picks the start page.
+fn demo_start_page() -> Page {
+    let Ok(spec) = std::env::var("FLOW8_PAGE") else {
+        return Page::Mixer;
+    };
+    let (kind, arg) = spec.split_once(':').unwrap_or((spec.as_str(), "0"));
+    let n: u8 = arg.parse().unwrap_or(0);
+    match kind {
+        "stage" => Page::Stage,
+        "channel" => Page::Channel(n.min(6)),
+        "bus" => Page::Bus(n.min(4)),
+        "settings" => Page::Settings,
+        "snapshots" => Page::Snapshots,
+        "routing" => Page::Routing,
+        "inputs" => Page::Inputs,
+        "fx" => Page::Fx,
+        "eq" => Page::Eq,
+        "sends" => Page::Sends,
+        _ => Page::Mixer,
+    }
+}
+
+fn theme(_: &FLOW8Controller) -> Theme {
+    style::FLOW_THEME.clone()
+}
+
+fn demo_requested() -> bool {
+    std::env::var("FLOW8_DEMO").is_ok_and(|v| v != "0")
+}
+
+/// The demo has no tray icon unless FLOW8_TRAY is set, to test it.
+fn tray_allowed() -> bool {
+    !demo_requested() || std::env::var("FLOW8_TRAY").is_ok()
 }
 
 fn main() -> iced::Result {
+    let demo = demo_requested();
+    let title = if demo { DEMO_NAME } else { APPLICATION_NAME };
+    // Only one copy can be connected to the mixer: show the one that runs.
+    let _only_copy = if tray_allowed() {
+        match tray::only_copy(title, demo) {
+            Some(only) => Some(only),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
     let image = load_from_memory(ICON).unwrap();
     let icon = window::icon::from_rgba(image.as_bytes().to_vec(), image.width(), image.height()).unwrap();
 
-    iced::application(boot, update, view)
-        .title(APPLICATION_NAME)
+    iced::application(boot, update_program, view)
+        .title(move |_: &FLOW8Controller| title.to_string())
         .theme(theme)
+        .style(|_, _| iced::theme::Style { background_color: style::APP_BG, text_color: style::WHITE })
         .subscription(subscription)
         .antialiasing(true)
+        .default_font(style::REGULAR)
         .window(window::Settings {
             size: initial_window_size(),
             min_size: Some(Size::new(MIN_WIDTH, MIN_HEIGHT)),
             resizable: true,
             icon: Some(icon),
             position: window::Position::Centered,
+            // Decided in `update_program`: to the tray or the end.
+            exit_on_close_request: false,
             ..Default::default()
         })
         .run()
@@ -152,115 +252,201 @@ fn start_ble_connection(controller: &mut FLOW8Controller) {
     }
     if controller.ble_status == ble::BleStatus::Scanning
         || controller.ble_status == ble::BleStatus::Connecting
+        || controller.ble_status == ble::BleStatus::Authenticating
         || controller.ble_status == ble::BleStatus::Connected
     {
         return;
     }
 
+    // A session thread that is between reconnect attempts just retries now.
+    if ble::session_running() {
+        ble::retry_now();
+        return;
+    }
     let (status_tx, status_rx) = std::sync::mpsc::channel();
-    let (snapshot_tx, snapshot_rx) = std::sync::mpsc::channel();
+    let (event_tx, event_rx) = std::sync::mpsc::channel();
     controller.ble_status_receiver = Some(status_rx);
-    controller.snapshot_names_receiver = Some(snapshot_rx);
+    controller.ble_event_receiver = Some(event_rx);
     controller.ble_status = ble::BleStatus::Scanning;
-
-    let conn_arc = controller.ble_connection.clone();
-    std::thread::spawn(move || match ble::connect_flow8_ble(status_tx, snapshot_tx) {
-        Ok(conn) => {
-            log!("[BLE] Connection established. Sending dump trigger...");
-            let trigger_result = ble::send_dump_trigger(&conn);
-            if let Ok(mut guard) = conn_arc.lock() {
-                *guard = Some(conn);
-            }
-            match trigger_result {
-                Ok(_) => log!("[BLE] Initial dump trigger sent"),
-                Err(e) => log_error!("[BLE] Initial dump trigger failed: {}", e),
-            }
-        }
-        Err(e) => {
-            log_error!("[BLE] Connection failed: {}", e);
-        }
-    });
+    ble::start_session(status_tx, event_tx, controller.ble_connection.clone());
 }
 
+/// Bluetooth is what the program works with. A USB cable, if there is one, takes
+/// over some of the controls and works on its own when Bluetooth does not.
 fn try_connect_flow8(controller: &mut FLOW8Controller) {
-    let output_devices = list_midi_output_devices();
-    let flow8_output = match output_devices.iter().find(|d| d.is_flow8) {
-        Some(device) => device.clone(),
-        None => {
-            let msg = "FLOW 8 not found. Connect it via USB and try again.";
-            log!("[APP] {}", msg);
-            controller.connection_error = Some(msg.to_string());
-            controller.current_page = Page::DeviceSelect;
-            return;
-        }
-    };
-
-    log!("[APP] Connecting to \"{}\" (port {})...", flow8_output.name, flow8_output.index);
-    match connect_to_device(flow8_output.index) {
-        Ok(conn) => {
-            controller.midi_conn = Some(conn);
-            controller.connected_device_name = Some(flow8_output.name);
-            controller.connection_error = None;
-            controller.current_page = Page::Mixer;
-
-            let input_devices = list_midi_input_devices();
-            if let Some(input_dev) = input_devices.iter().find(|d| d.is_flow8) {
-                let (sysex_tx, sysex_rx) = create_sysex_channel();
-                if let Ok(input_conn) = connect_input_device(input_dev.index, sysex_tx) {
-                    controller.midi_input_conn = Some(input_conn);
-                    controller.sysex_receiver = Some(sysex_rx);
-                    log!("[APP] SysEx channel established");
+    if controller.midi_conn.is_none() {
+        match list_midi_output_devices().into_iter().find(|d| d.is_flow8) {
+            None => log!("[APP] No FLOW 8 on USB; using Bluetooth only"),
+            Some(device) => match connect_to_device(device.index) {
+                Ok(conn) => {
+                    controller.midi_conn = Some(conn);
                 }
-            }
-
-            start_ble_connection(controller);
+                Err(e) => log_warn!("[APP] USB MIDI could not be opened: {}", e),
+            },
         }
-        Err(e) => {
-            log!("[APP] Connection failed: {}", e);
-            controller.connection_error = Some(e);
-            controller.current_page = Page::DeviceSelect;
+    }
+    // Without Bluetooth on this computer there is nothing to wait for.
+    if !controller.ble_available && controller.midi_conn.is_some() {
+        controller.ble_gate_passed = true;
+    }
+    start_ble_connection(controller);
+}
+
+fn subscription(controller: &FLOW8Controller) -> Subscription<InterfaceMessage> {
+    let live = controller.ble_status == ble::BleStatus::Connected;
+    let period = if controller.in_tray {
+        100
+    } else if controller.demo_mode {
+        80
+    } else if live {
+        16
+    } else {
+        200
+    };
+    Subscription::batch([
+        iced::time::every(std::time::Duration::from_millis(period)).map(|_| InterfaceMessage::Tick),
+        window::close_requests().map(InterfaceMessage::CloseRequested),
+    ])
+}
+
+/// Handles the window and the tray icon; everything else goes to `update`.
+fn update_program(controller: &mut FLOW8Controller, message: InterfaceMessage) -> Task<InterfaceMessage> {
+    match message {
+        InterfaceMessage::CloseRequested(id) if controller.tray.is_some() => {
+            log!("[APP] Window hidden, still running in the tray");
+            controller.in_tray = true;
+            window::set_mode(id, window::Mode::Hidden)
+        }
+        InterfaceMessage::CloseRequested(_) => exit_program(controller),
+        InterfaceMessage::ShowWindow(Some(id)) => {
+            controller.in_tray = false;
+            Task::batch([
+                window::set_mode(id, window::Mode::Windowed),
+                window::minimize(id, false),
+                window::gain_focus(id),
+            ])
+        }
+        InterfaceMessage::ShowWindow(None) => Task::none(),
+        message => {
+            let tick = matches!(message, InterfaceMessage::Tick);
+            update(controller, message);
+            if tick {
+                tray_tick(controller)
+            } else {
+                Task::none()
+            }
         }
     }
 }
 
-fn subscription(_controller: &FLOW8Controller) -> Subscription<InterfaceMessage> {
-    iced::time::every(std::time::Duration::from_millis(200)).map(|_| InterfaceMessage::Tick)
+/// Shows or removes the tray icon as set in the preferences and does what was
+/// picked there.
+fn tray_tick(controller: &mut FLOW8Controller) -> Task<InterfaceMessage> {
+    use tray::{Tray, TrayEvent};
+    if !controller.extras.prefs.close_to_tray {
+        controller.tray = None;
+        controller.tray_failed = false;
+    } else if controller.tray.is_none() && !controller.tray_failed && tray_allowed() {
+        controller.tray = Tray::new(controller.demo_mode);
+        controller.tray_failed = controller.tray.is_none();
+        if controller.tray_failed {
+            log_warn!("[APP] No tray icon; closing the window ends the program");
+        }
+    }
+    let events = controller.tray.as_ref().map(Tray::events).unwrap_or_default();
+    if events.contains(&TrayEvent::Exit) {
+        return exit_program(controller);
+    }
+    if events.contains(&TrayEvent::Open) {
+        return window::latest().map(InterfaceMessage::ShowWindow);
+    }
+    Task::none()
 }
 
+fn exit_program(controller: &mut FLOW8Controller) -> Task<InterfaceMessage> {
+    log!("[APP] Exit");
+    // Takes the icon away at once instead of when the mouse next passes it.
+    controller.tray = None;
+    iced::exit()
+}
+
+/// Time to confirm RESET with a second click.
+pub const RESET_CONFIRM: std::time::Duration = std::time::Duration::from_secs(3);
+
 fn update(controller: &mut FLOW8Controller, message: InterfaceMessage) {
-    match_midi_command(&message, &mut controller.midi_conn);
+    // RESET wipes the mix, so nothing is sent before the second click.
+    if matches!(message, InterfaceMessage::ResetMixer) {
+        let confirmed = controller.reset_armed_at.take().is_some_and(|t| t.elapsed() < RESET_CONFIRM);
+        if !confirmed {
+            controller.reset_armed_at = Some(std::time::Instant::now());
+            return;
+        }
+    }
+    // Live control goes over Bluetooth when a session is up (the mixer
+    // confirms each change); everything else, or no BT, uses USB MIDI.
+    if !ble_sync::send_over_ble(controller, &message) {
+        match_midi_command(&message, &mut controller.midi_conn);
+    }
     update_interface(controller, message);
 }
 
-fn try_ble_dump_trigger(controller: &FLOW8Controller) -> Option<Result<(), String>> {
-    let conn_arc = controller.ble_connection.clone();
-    conn_arc
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(ble::send_dump_trigger))
-}
-
 fn view(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
-    if controller.current_page == Page::DeviceSelect {
-        return view_device_select(controller);
+    // Until the Bluetooth link is up (and paired), show the connection
+    // screen instead of a mixer that would not reflect the real state.
+    if !controller.demo_mode && !controller.ble_gate_passed {
+        return view::pairing_page::view_pairing(controller);
+    }
+    if controller.demo_mode && !matches!(controller.ble_status, ble::BleStatus::Disconnected | ble::BleStatus::Unavailable) {
+        return view::pairing_page::view_pairing(controller);
     }
 
-    let nav = view_nav_bar(controller);
-
-    let page_content = match controller.current_page {
-        Page::Mixer => view_mixer(controller),
-        Page::Eq => view_eq(controller),
-        Page::Sends => view_sends(controller),
-        Page::Fx => view_fx(controller),
-        Page::Snapshots => view_snapshots(controller),
-        Page::Settings => view_settings(controller),
-        Page::DeviceSelect => unreachable!(),
+    let content: Element<'_, InterfaceMessage> = match controller.current_page {
+        Page::Mixer => column![view_top_bar(controller), view_mixer(controller)].into(),
+        Page::Stage if controller.extras.stage.is_some() => {
+            column![view::stage_page::edit_bar(), view_stage(controller)].into()
+        }
+        Page::Stage => column![view_top_bar(controller), view_stage(controller)].into(),
+        Page::Channel(ch) => view_channel(controller, ch),
+        Page::Bus(idx) => view_bus(controller, idx),
+        Page::Settings => view_setup(controller, view_settings(controller)),
+        Page::Eq => view_setup(controller, scrollable(view_eq(controller)).height(Fill).into()),
+        Page::Sends => view_setup(controller, scrollable(view_sends(controller)).height(Fill).into()),
+        Page::Routing => view_setup(controller, view_routing(controller)),
+        Page::Inputs => view_setup(controller, view_inputs(controller)),
+        Page::Fx => view_setup(controller, scrollable(view_fx(controller)).height(Fill).into()),
+        Page::Snapshots => view_setup(controller, view_snapshots(controller)),
     };
 
-    column![nav, scrollable(page_content).height(Fill)]
+    iced::widget::container(content)
         .width(Fill)
         .height(Fill)
+        .style(style::bg(style::APP_BG))
         .into()
+}
+
+/// Simulated meter movement for FLOW8_DEMO mode (no hardware needed).
+fn animate_demo_meters(controller: &mut FLOW8Controller) {
+    let t = controller.tick_counter as f32 * 0.2;
+    let wobble = |seed: f32| {
+        let v = 0.55 + 0.25 * (t * 1.7 + seed).sin() + 0.12 * (t * 4.3 + seed * 2.1).sin();
+        v.clamp(0.0, 1.0)
+    };
+    let update = |slot: &mut Option<view::controls::MeterReading>, level: f32| {
+        let prev = slot.unwrap_or_default();
+        let peak = if level >= prev.peak { level } else { (prev.peak - 0.02).max(level) };
+        *slot = Some(view::controls::MeterReading { level, peak });
+    };
+    for (i, ch) in controller.channels.iter().enumerate() {
+        let active = !ch.is_muted && ch.channel_strip.level > 0 && i != 3;
+        let fader = ch.channel_strip.level as f32 / 127.0;
+        let level = if active { wobble(i as f32 * 1.3) * (0.4 + 0.6 * fader) } else { 0.0 };
+        update(&mut controller.meters.channels[i], level);
+    }
+    let main_fader = controller.buses[0].bus_strip.level as f32 / 127.0;
+    for (side, slot) in controller.meters.main.iter_mut().enumerate() {
+        let level = wobble(10.0 + side as f32 * 0.4) * main_fader;
+        update(slot, level);
+    }
 }
 
 const SNAPSHOT_RESYNC_DELAY_MS: u64 = 500;
@@ -270,23 +456,39 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
         InterfaceMessage::NavigateTo(page) => {
             controller.current_page = page;
         }
+        InterfaceMessage::Extra(message) => extras::update(controller, message),
+        // Handled in `update_program`.
+        InterfaceMessage::CloseRequested(_) | InterfaceMessage::ShowWindow(_) => {}
+        InterfaceMessage::SelectMixTarget(target) => {
+            controller.mix_target = target;
+            extras::layer_selected(controller);
+        }
+        InterfaceMessage::SkipPairing => {
+            ble::skip_pairing();
+            controller.ble_gate_passed = true;
+        }
+        InterfaceMessage::ToggleBle => match controller.ble_status {
+            ble::BleStatus::Connected | ble::BleStatus::Error => {
+                if controller.ble_status == ble::BleStatus::Connected {
+                    update_interface(controller, InterfaceMessage::Disconnect);
+                } else {
+                    controller.ble_status = ble::BleStatus::Disconnected;
+                    start_ble_connection(controller);
+                }
+            }
+            ble::BleStatus::Disconnected => start_ble_connection(controller),
+            // Scanning / connecting in progress, or no adapter: nothing to do.
+            _ => {}
+        },
         InterfaceMessage::RetryConnection => {
             log!("[APP] Retrying connection...");
-            controller.connection_error = None;
             try_connect_flow8(controller);
         }
         InterfaceMessage::Disconnect => {
             log!("[APP] Disconnecting BLE...");
-            if let Ok(mut guard) = controller.ble_connection.lock() {
-                if let Some(ref conn) = *guard {
-                    ble::disconnect(conn);
-                }
-                *guard = None;
-            }
+            ble::stop_session();
+            ble_sync::disconnect(controller);
             controller.ble_status = ble::BleStatus::Disconnected;
-            controller.ble_status_receiver = None;
-            controller.snapshot_names_receiver = None;
-            controller.last_sync_time = None;
             controller.mark_all_unsynced();
         }
 
@@ -333,8 +535,11 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
             if is_double {
                 c.phantom_pwr.is_on = !c.phantom_pwr.is_on;
                 c.phantom_last_click = None;
-                if let Some(conn) = controller.midi_conn.as_mut() {
-                    send_cc(conn, ch, 12, if c.phantom_pwr.is_on { 127 } else { 0 });
+                let on = c.phantom_pwr.is_on;
+                if !ble_sync::send_phantom(controller, ch, on) {
+                    if let Some(conn) = controller.midi_conn.as_mut() {
+                        send_cc(conn, ch, 12, if on { 127 } else { 0 });
+                    }
                 }
             } else {
                 c.phantom_last_click = Some(now);
@@ -434,128 +639,46 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
         }
         InterfaceMessage::FxMute => {
             controller.fx_muted = !controller.fx_muted;
-            if let Some(conn) = controller.midi_conn.as_mut() {
-                send_cc(conn, 15, 1, if controller.fx_muted { 127 } else { 0 });
+            let muted = controller.fx_muted;
+            match controller.midi_conn.as_mut() {
+                Some(conn) => send_cc(conn, 15, 1, if muted { 127 } else { 0 }),
+                None => ble_sync::send_fx_mute(controller, muted),
             }
         }
-        InterfaceMessage::TapTempo => {}
+        InterfaceMessage::TapTempo => extras::tap_tempo(controller),
 
         InterfaceMessage::Tick => {
             controller.tick_counter = controller.tick_counter.wrapping_add(1);
 
-            let pending: Vec<Vec<u8>> = controller
-                .sysex_receiver
-                .as_ref()
-                .map(|rx| std::iter::from_fn(|| rx.try_recv().ok()).collect())
-                .unwrap_or_default();
-
-            for data in pending {
-                log!("[SYSEX] Received data ({} bytes)", data.len());
-
-                #[cfg(any(debug_assertions, feature = "dev-tools"))]
-                if controller.calibration.is_running() {
-                    controller.calibration.on_dump_received(data);
-                    continue;
-                }
-
-                if let Some(dump) = sysex_parser::validate_sysex_dump(&data) {
-                    sysex_parser::apply_dump_to_controller(&dump, controller);
-                }
-            }
-
-            #[cfg(any(debug_assertions, feature = "dev-tools"))]
-            if controller.calibration.is_running() {
-                let action = controller.calibration.tick();
-                if let Some((midi_ch, cc, value)) = action.send_cc {
-                    if let Some(conn) = controller.midi_conn.as_mut() {
-                        send_cc(conn, midi_ch, cc, value);
-                    }
-                }
-                if let Some((midi_ch, program)) = action.send_pc {
-                    if let Some(conn) = controller.midi_conn.as_mut() {
-                        service::midi::send_program_change(conn, midi_ch, program);
-                    }
-                }
-                if action.trigger_dump {
-                    match try_ble_dump_trigger(controller) {
-                        Some(Ok(_)) => {}
-                        Some(Err(e)) => log_error!("[CALIB] Dump trigger failed: {}", e),
-                        None => log_warn!("[CALIB] No BLE connection for dump trigger"),
-                    }
-                }
+            if controller.demo_mode {
+                animate_demo_meters(controller);
             }
 
             if let Some(ref ble_rx) = controller.ble_status_receiver {
                 while let Ok(status) = ble_rx.try_recv() {
                     controller.ble_status = status;
+                    if status == ble::BleStatus::Connected {
+                        controller.ble_gate_passed = true;
+                        let prefs = &mut controller.extras.prefs;
+                        if !prefs.connected_before {
+                            prefs.connected_before = true;
+                            prefs.save();
+                        }
+                    }
                     log!("[BLE] Status: {}", status);
                 }
             }
 
-            if let Some(ref snap_rx) = controller.snapshot_names_receiver {
-                while let Ok(names) = snap_rx.try_recv() {
-                    log!("[BLE] Received {} snapshot names", names.len());
-                    controller.snapshot_names = names;
-                }
-            }
+            ble_sync::drain_events(controller, &mut |c, m| update_interface(c, m));
+            extras::tick(controller);
 
             if let Some(pending_at) = controller.snapshot_resync_at {
                 if pending_at.elapsed().as_millis() >= SNAPSHOT_RESYNC_DELAY_MS as u128 {
                     controller.snapshot_resync_at = None;
-                    match try_ble_dump_trigger(controller) {
-                        Some(Ok(_)) => {
-                            controller.last_sync_time = Some(std::time::Instant::now());
-                            log!("[APP] Post-snapshot resync triggered");
-                        }
-                        Some(Err(e)) => log_error!("[APP] Post-snapshot resync failed: {}", e),
-                        None => log_warn!("[APP] No BLE connection for post-snapshot resync"),
+                    if !ble_sync::send(controller, service::ble_protocol::get_mixer_state()) {
+                        log_warn!("[APP] No Bluetooth: the state after the snapshot is not known");
                     }
                 }
-            }
-
-            if controller.ble_status == ble::BleStatus::Connected {
-                if let Some(interval_secs) = controller.sync_interval.as_secs() {
-                    let should_sync = controller
-                        .last_sync_time
-                        .map(|t| t.elapsed().as_secs() >= interval_secs)
-                        .unwrap_or(true);
-                    if should_sync {
-                        match try_ble_dump_trigger(controller) {
-                            Some(Ok(_)) => {
-                                controller.last_sync_time = Some(std::time::Instant::now());
-                                log!("[APP] Auto-sync triggered");
-                            }
-                            Some(Err(e)) => log_error!("[APP] Auto-sync dump failed: {}", e),
-                            None => {}
-                        }
-                    }
-                }
-            }
-        }
-
-        InterfaceMessage::BleConnect => {
-            let now = std::time::Instant::now();
-            let is_double = controller
-                .ble_last_click
-                .map(|prev| now.duration_since(prev).as_millis() < 500)
-                .unwrap_or(false);
-            if is_double {
-                controller.ble_last_click = None;
-                start_ble_connection(controller);
-            } else {
-                controller.ble_last_click = Some(now);
-            }
-        }
-
-        InterfaceMessage::BleRequestDump => {
-            controller.sync_last_click = Some(std::time::Instant::now());
-            match try_ble_dump_trigger(controller) {
-                Some(Ok(_)) => {
-                    controller.last_sync_time = Some(std::time::Instant::now());
-                    log!("[APP] Dump trigger sent via BLE");
-                }
-                Some(Err(e)) => log_error!("[APP] Dump trigger failed: {}", e),
-                None => log_warn!("[APP] No BLE connection for dump trigger"),
             }
         }
 
@@ -570,21 +693,14 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
             controller.snapshot_resync_at = Some(std::time::Instant::now());
         }
 
-        InterfaceMessage::ThemeChanged(theme) => {
-            controller.theme = theme;
-        }
-        InterfaceMessage::SyncIntervalChanged(interval) => {
-            controller.sync_interval = interval;
-            log!("[APP] Sync interval changed to {}", interval);
-        }
         InterfaceMessage::OpenManual => {
-            open_url("https://github.com/abelroes/flow-8-midi/blob/main/docs/MANUAL.md");
+            open_url(concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/docs/MANUAL.md"));
         }
         InterfaceMessage::OpenRepository => {
-            open_url("https://github.com/abelroes/flow-8-midi");
+            open_url(env!("CARGO_PKG_REPOSITORY"));
         }
-        InterfaceMessage::OpenDonation => {
-            open_url("https://buymeacoffee.com/abelroes");
+        InterfaceMessage::OpenOriginal => {
+            open_url("https://github.com/abelroes/flow-8-midi");
         }
         InterfaceMessage::CopyDebugLog => {
             let export = logger::export_log();
@@ -602,25 +718,6 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
                 log_warn!("[APP] Could not access clipboard");
             }
         }
-        #[cfg(any(debug_assertions, feature = "dev-tools"))]
-        InterfaceMessage::CopyHexDump => {
-            if let Some(ref dump) = controller.last_sysex_dump {
-                let hex = sysex_parser::format_hex_dump(dump);
-                if let Ok(mut child) = std::process::Command::new(clipboard_cmd())
-                    .stdin(std::process::Stdio::piped())
-                    .spawn()
-                {
-                    if let Some(ref mut stdin) = child.stdin {
-                        use std::io::Write;
-                        let _ = stdin.write_all(hex.as_bytes());
-                    }
-                    let _ = child.wait();
-                    log!("[APP] Hex dump copied to clipboard ({} bytes)", dump.len());
-                }
-            } else {
-                log_warn!("[APP] No SysEx dump available to copy");
-            }
-        }
         InterfaceMessage::SaveDebugLog => {
             let export = logger::export_log();
             let filename = format!(
@@ -635,36 +732,21 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
                 Err(e) => log_error!("[APP] Failed to save debug log: {}", e),
             }
         }
-        #[cfg(any(debug_assertions, feature = "dev-tools"))]
-        InterfaceMessage::CalibrateStart => {
-            if controller.calibration.is_running() {
-                log_warn!("[APP] Calibration already in progress");
-                return;
-            }
-            if controller.midi_conn.is_none() {
-                log_warn!("[APP] Cannot calibrate: no MIDI connection");
-                return;
-            }
-            let has_ble = controller
-                .ble_connection
-                .lock()
-                .ok()
-                .map(|g| g.is_some())
-                .unwrap_or(false);
-            if !has_ble {
-                log_warn!("[APP] Cannot calibrate: no BLE connection (needed to trigger dumps)");
-                return;
-            }
-            log!("[APP] Starting SysEx calibration...");
-            controller.calibration.start();
-        }
-        #[cfg(any(debug_assertions, feature = "dev-tools"))]
-        InterfaceMessage::DigestRun => {
-            log!("[APP] Running file-based digest...");
-            match service::sysex_calibration::run_file_based_digest() {
-                Ok(summary) => log!("[APP] Digest complete: {}", summary),
-                Err(e) => log_warn!("[APP] Digest failed: {}", e),
-            }
-        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_needs_a_second_click() {
+        let mut controller = FLOW8Controller::new();
+        controller.mark_all_synced();
+        update(&mut controller, InterfaceMessage::ResetMixer);
+        assert!(controller.snapshot_resync_at.is_none(), "the first click only arms");
+        update(&mut controller, InterfaceMessage::ResetMixer);
+        assert!(controller.snapshot_resync_at.is_some());
+        assert!(controller.reset_armed_at.is_none());
     }
 }

@@ -1,0 +1,126 @@
+//! Preferences of this program, kept in a small file next to it.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+use crate::log_warn;
+
+const FILE_NAME: &str = "flow8-settings.json";
+
+/// Centre of each STAGE knob, as fractions of the free area.
+pub type StageLayout = [[f32; 2]; 7];
+
+/// Four knobs above, three below, moved by half a column.
+pub const STAGE_GRID: StageLayout = [
+    [0.125, 0.25], [0.375, 0.25], [0.625, 0.25], [0.875, 0.25],
+    [0.25, 0.75], [0.5, 0.75], [0.75, 0.75],
+];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub show_decibel: bool,
+    pub finer_sliders: bool,
+    pub show_mute: bool,
+    pub full_parametric: bool,
+    pub circular_knobs: bool,
+    pub always_on: bool,
+    /// The selected layer follows the mixer and the other way round.
+    pub layer_link: bool,
+    pub library_by_name: bool,
+    /// Closing the window keeps the program running next to the clock.
+    pub close_to_tray: bool,
+    /// A mixer has been connected before, so pairing needs no explaining.
+    pub connected_before: bool,
+    pub stage_layout: StageLayout,
+    #[serde(skip)]
+    file: Option<PathBuf>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            show_decibel: true,
+            finer_sliders: false,
+            show_mute: true,
+            full_parametric: false,
+            circular_knobs: false,
+            always_on: false,
+            layer_link: false,
+            library_by_name: false,
+            close_to_tray: true,
+            connected_before: false,
+            stage_layout: STAGE_GRID,
+            file: None,
+        }
+    }
+}
+
+/// Folder of the program, where its files are kept.
+pub fn program_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Replaces a file in one step, so a crash never leaves half of it.
+pub fn write_file(path: &Path, content: &str) -> std::io::Result<()> {
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, content)?;
+    std::fs::rename(&temporary, path)
+}
+
+impl Prefs {
+    pub fn load(dir: &Path) -> Self {
+        let file = dir.join(FILE_NAME);
+        let mut prefs: Prefs = match std::fs::read_to_string(&file) {
+            Ok(content) => serde_json::from_str(&content).unwrap_or_else(|e| {
+                log_warn!("[APP] {} is not readable ({}); using the defaults", FILE_NAME, e);
+                // Keep the damaged file for a look instead of overwriting it.
+                let _ = std::fs::rename(&file, file.with_extension("damaged.json"));
+                Prefs::default()
+            }),
+            Err(_) => Prefs::default(),
+        };
+        if prefs.stage_layout.iter().flatten().any(|v| !(0.0..=1.0).contains(v)) {
+            prefs.stage_layout = STAGE_GRID;
+        }
+        prefs.file = Some(file);
+        prefs
+    }
+
+    pub fn save(&self) {
+        let Some(file) = &self.file else { return };
+        let result = serde_json::to_string_pretty(self)
+            .map_err(std::io::Error::from)
+            .and_then(|content| write_file(file, &content));
+        if let Err(e) = result {
+            log_warn!("[APP] Could not save the preferences: {}", e);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("flow8-prefs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = Prefs::load(&dir);
+        assert_eq!(p.stage_layout, STAGE_GRID);
+        p.finer_sliders = true;
+        p.stage_layout[3] = [0.9, 0.4];
+        p.save();
+        assert_eq!(Prefs::load(&dir), p);
+        // A file from another version, or a damaged one, must not stop the program.
+        std::fs::write(dir.join(FILE_NAME), r#"{"show_mute":false,"new_thing":1}"#).unwrap();
+        assert!(!Prefs::load(&dir).show_mute);
+        assert!(Prefs::load(&dir).close_to_tray);
+        std::fs::write(dir.join(FILE_NAME), "{oops").unwrap();
+        assert!(Prefs::load(&dir).show_mute);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

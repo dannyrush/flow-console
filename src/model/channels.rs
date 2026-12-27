@@ -114,14 +114,17 @@ impl Channel {
         }
     }
 
+    #[cfg(test)]
     pub fn has_gain(&self) -> bool {
         !matches!(self.audio_connection, AudioConnection::UsbBt)
     }
 
+    #[cfg(test)]
     pub fn has_compressor(&self) -> bool {
         !matches!(self.audio_connection, AudioConnection::UsbBt)
     }
 
+    #[cfg(test)]
     pub fn has_low_cut(&self) -> bool {
         !matches!(self.audio_connection, AudioConnection::UsbBt)
     }
@@ -150,6 +153,7 @@ impl Channel {
         matches!(self.phantom_pwr.phantom_power_type, PhantomPowerType::Set48v)
     }
 
+    #[cfg(test)]
     pub fn is_all_synced(&self) -> bool {
         self.name_synced
             && self.mute_synced
@@ -213,6 +217,7 @@ impl Bus {
         self.nine_band_eq.mark_all_unsynced();
     }
 
+    #[cfg(test)]
     pub fn is_all_synced(&self) -> bool {
         self.bus_strip.level_synced
             && (!self.has_balance() || self.bus_strip.balance_synced)
@@ -269,6 +274,7 @@ impl BasicChannelStrip {
         self.compressor_synced = false;
     }
 
+    #[cfg(test)]
     pub fn is_all_synced(&self, channel: &Channel) -> bool {
         self.level_synced
             && self.balance_synced
@@ -305,6 +311,7 @@ impl ChannelSends {
         self.fx2_synced = false;
     }
 
+    #[cfg(test)]
     pub fn is_all_synced(&self) -> bool {
         self.mon1_synced && self.mon2_synced && self.fx1_synced && self.fx2_synced
     }
@@ -345,14 +352,14 @@ impl BusStrip {
         self.balance_synced = false;
         self.limiter_synced = false;
     }
-
-    pub fn is_all_synced(&self) -> bool {
-        self.level_synced && self.balance_synced && self.limiter_synced
-    }
 }
 
 #[derive(Copy, Clone, Debug)]
 pub struct FourBandEQ {
+    /// Centre frequencies in Hz, as reported by the mixer.
+    pub freqs: [u16; 4],
+    /// Raw Q bytes, see `ble_protocol::q_byte_to_value`; 0 = shelf.
+    pub qs: [u8; 4],
     pub low: u8,
     pub low_mid: u8,
     pub hi_mid: u8,
@@ -366,6 +373,8 @@ pub struct FourBandEQ {
 impl Default for FourBandEQ {
     fn default() -> Self {
         Self {
+            freqs: [100, 500, 2000, 12000],
+            qs: [0, 6, 6, 0],
             low: 64,
             low_mid: 64,
             hi_mid: 64,
@@ -393,6 +402,7 @@ impl FourBandEQ {
         self.hi_synced = false;
     }
 
+    #[cfg(test)]
     pub fn is_all_synced(&self) -> bool {
         self.low_synced && self.low_mid_synced && self.hi_mid_synced && self.hi_synced
     }
@@ -438,6 +448,7 @@ impl NineBandEQ {
         self.bands_synced = [false; 9];
     }
 
+    #[cfg(test)]
     pub fn is_all_synced(&self) -> bool {
         self.bands_synced.iter().all(|&s| s)
     }
@@ -538,6 +549,7 @@ impl FxSlot {
         self.param2_synced = false;
     }
 
+    #[cfg(test)]
     pub fn is_all_synced(&self) -> bool {
         self.preset_synced && self.param1_synced && self.param2_synced
     }

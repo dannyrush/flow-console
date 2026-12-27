@@ -1,0 +1,1102 @@
+//! Custom-drawn controls in the style of the FLOW 8 mobile app:
+//! a long-throw fader with tick scale and level meter, a rotary knob,
+//! the "bow-tie" pan/balance wedge and an interactive band EQ graph.
+//!
+//! All controls share the same interaction model:
+//! * click / drag to set the value (grabbing a fader cap keeps its offset),
+//! * mouse wheel for fine steps,
+//! * double-click to reset to the default value.
+
+use super::style;
+use crate::service::ble_protocol::{level_byte_to_cc, level_cc_to_byte};
+use iced::{
+    alignment,
+    mouse::{self, ScrollDelta},
+    widget::canvas::{self, path::Arc, Action, Event, Frame, Geometry, LineCap, Path, Stroke},
+    Color, Element, Length, Pixels, Point, Radians, Rectangle, Renderer, Size, Theme,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const DOUBLE_CLICK: Duration = Duration::from_millis(350);
+
+/// A meter reading normalised to 0.0 ..= 1.0 (1.0 = clip).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MeterReading {
+    pub level: f32,
+    pub peak: f32,
+}
+
+#[derive(Default)]
+pub struct DragState {
+    dragging: bool,
+    grab_offset: f32,
+    start_pos: f32,
+    start_value: f32,
+    band: usize,
+    last_click: Option<Instant>,
+    cap: CapGlide,
+    /// Last pointer angle around a knob.
+    angle: f32,
+}
+
+/// Smooths a fader cap between the positions reported by the mixer (one every
+/// ~60 ms). Short enough not to be felt as lag.
+const CAP_GLIDE_SECS: f32 = 0.022;
+
+#[derive(Default)]
+struct CapGlide {
+    shown: Option<f32>,
+    last_frame: Option<Instant>,
+}
+
+impl CapGlide {
+    /// Advances to the frame at `now`. Returns true while still moving.
+    fn step(&mut self, target: f32, now: Instant) -> bool {
+        let from = self.shown.unwrap_or(target);
+        // The first frame after a rest has no previous frame to measure from.
+        let dt = self
+            .last_frame
+            .map_or(1.0 / 60.0, |t| now.saturating_duration_since(t).as_secs_f32());
+        let next = from + (target - from) * (1.0 - (-dt / CAP_GLIDE_SECS).exp());
+        let moving = (target - next).abs() > 0.05;
+        self.shown = Some(if moving { next } else { target });
+        self.last_frame = moving.then_some(now);
+        moving
+    }
+
+    fn snap(&mut self, target: f32) {
+        self.shown = Some(target);
+        self.last_frame = None;
+    }
+}
+
+impl DragState {
+    /// Registers a click and returns true when it completes a double-click.
+    fn click(&mut self) -> bool {
+        let now = Instant::now();
+        let double = self
+            .last_click
+            .map(|t| now.duration_since(t) < DOUBLE_CLICK)
+            .unwrap_or(false);
+        self.last_click = if double { None } else { Some(now) };
+        double
+    }
+}
+
+/// Pointer travel counts this much with "finer sliders" on.
+const FINE: f32 = 0.25;
+static FINER: AtomicBool = AtomicBool::new(false);
+static CIRCULAR: AtomicBool = AtomicBool::new(false);
+
+/// How dragging works on every fader and knob, from the preferences.
+pub fn set_gestures(finer: bool, circular: bool) {
+    FINER.store(finer, Ordering::Relaxed);
+    CIRCULAR.store(circular, Ordering::Relaxed);
+}
+
+fn fineness() -> f32 {
+    if FINER.load(Ordering::Relaxed) {
+        FINE
+    } else {
+        1.0
+    }
+}
+
+/// Part of a knob's sweep between two pointer angles, the short way round.
+fn sweep_between(from: f32, to: f32) -> f32 {
+    let half = std::f32::consts::PI;
+    let turn = (to - from + half).rem_euclid(2.0 * half) - half;
+    turn / KNOB_SWEEP.to_radians()
+}
+
+fn wheel_steps(delta: &ScrollDelta) -> f32 {
+    match delta {
+        ScrollDelta::Lines { y, .. } => y.signum(),
+        ScrollDelta::Pixels { y, .. } => {
+            if y.abs() < 1.0 {
+                0.0
+            } else {
+                y.signum()
+            }
+        }
+    }
+}
+
+fn clamp_u8(v: f32, min: u8, max: u8) -> u8 {
+    v.round().clamp(min as f32, max as f32) as u8
+}
+
+fn label(frame: &mut Frame, content: impl Into<String>, at: Point, size: f32, color: Color) {
+    frame.fill_text(canvas::Text {
+        content: content.into(),
+        position: Point::new(at.x, at.y + size * style::FONT_DROP),
+        color,
+        size: Pixels(size),
+        font: style::BOLD,
+        align_x: alignment::Horizontal::Center.into(),
+        align_y: alignment::Vertical::Center,
+        ..canvas::Text::default()
+    });
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// Fader
+// ══════════════════════════════════════════════════════════════════════
+
+/// Fader travel, in the mixer's own level bytes: the position of a physical
+/// fader is proportional to them, so -10 dB (128) is half way up.
+const TRAVEL: f32 = 255.0;
+
+/// The scale has 21 lines; every fifth one is a main line with a number.
+const TICKS: u8 = 20;
+/// Scale numbers printed on the mixer, evenly spaced along the travel.
+const TICK_LABELS: [(u8, &str); 5] = [(255, "10"), (191, "0"), (128, "-10"), (64, "-30"), (0, "-\u{221E}")];
+pub struct Fader<F> {
+    value: u8,
+    /// Cap position for `value`, 0..=255.
+    position: f32,
+    max: u8,
+    default: u8,
+    on_change: F,
+    cap_line: Color,
+    tick_color: Color,
+    label_color: Color,
+    meters: Vec<Option<MeterReading>>,
+    /// Clicks never move the cap, it only follows a drag or the wheel.
+    steady: bool,
+}
+
+/// Long-throw fader. `position` is the exact level byte when the mixer has
+/// reported one (finer than the 0..=127 `value`). `meters` draws one bar per entry (1 = mono, 2 = stereo).
+pub fn fader<'a, M: 'a, F>(
+    value: u8,
+    position: Option<u8>,
+    on_change: F,
+    cap_line: Color,
+    tick_color: Color,
+    label_color: Color,
+    meters: Vec<Option<MeterReading>>,
+) -> Element<'a, M>
+where
+    F: Fn(u8) -> M + 'a,
+{
+    canvas::Canvas::new(Fader {
+        value,
+        position: position.unwrap_or_else(|| level_cc_to_byte(value)) as f32,
+        max: 127,
+        default: UNITY_CC,
+        on_change,
+        cap_line,
+        tick_color,
+        label_color,
+        meters,
+        steady: false,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+fn steady<F>(position: u8, on_change: F) -> Fader<F> {
+    let value = level_byte_to_cc(position);
+    Fader {
+        value,
+        position: position as f32,
+        max: 127,
+        default: value,
+        on_change,
+        cap_line: style::BLACK,
+        tick_color: style::WHITE,
+        label_color: style::WHITE,
+        meters: Vec::new(),
+        steady: true,
+    }
+}
+
+/// Fader for the headphones: a click or double click must never make them
+/// suddenly loud.
+pub fn steady_fader<'a, M: 'a, F>(position: u8, on_change: F) -> Element<'a, M>
+where
+    F: Fn(u8) -> M + 'a,
+{
+    canvas::Canvas::new(steady(position, on_change)).width(Length::Fill).height(Length::Fill).into()
+}
+
+/// CC value that corresponds to 0 dB on a -70..+10 dB linear scale.
+pub const UNITY_CC: u8 = 111;
+
+struct FaderGeometry {
+    track_x: f32,
+    top: f32,
+    bottom: f32,
+    cap: Size,
+    /// Length of a scale line on each side of the track.
+    tick_len: f32,
+    /// Whether the scale numbers fit between the lines and the meter.
+    labels: bool,
+    meter_x: f32,
+    meter_w: f32,
+}
+
+const TICK_GAP: f32 = 6.0;
+const LABEL_ROOM: f32 = 24.0;
+
+impl<F> Fader<F> {
+    /// Whether `v` has to be sent. The mixer also has levels just above zero
+    /// that already count as off here; pulling those down must reach it.
+    fn changes(&self, v: u8) -> bool {
+        v != self.value || (v == 0 && self.position > 0.0)
+    }
+
+    fn geometry(&self, bounds: Size) -> FaderGeometry {
+        let meter_w = (bounds.width * 0.07).clamp(7.0, 10.0);
+        let meters = self.meters.len().max(1) as f32;
+        let meter_block = meter_w * meters + (meters - 1.0) * 2.0;
+        let meter_x = bounds.width - meter_block;
+        let cap_w = (bounds.width * 0.34).clamp(24.0, 46.0);
+        let cap = Size::new(cap_w, (cap_w * 1.55).min(bounds.height * 0.22));
+        let tick_len = cap_w * 0.72;
+        let half = TICK_GAP + tick_len;
+        let labels = meter_x >= 2.0 * half + LABEL_ROOM;
+        // Centred in the strip unless the numbers or the meter need the room.
+        let right = meter_x - if labels { LABEL_ROOM } else { 4.0 };
+        let margin = cap.height / 2.0 + 2.0;
+        FaderGeometry {
+            track_x: (bounds.width / 2.0).min(right - half).max(half),
+            top: margin,
+            bottom: bounds.height - margin,
+            cap,
+            tick_len,
+            labels,
+            meter_x,
+            meter_w,
+        }
+    }
+
+    fn position_to_y(&self, g: &FaderGeometry, position: f32) -> f32 {
+        g.bottom - (position / TRAVEL) * (g.bottom - g.top)
+    }
+
+    fn y_to_position(&self, g: &FaderGeometry, y: f32) -> f32 {
+        ((g.bottom - y) / (g.bottom - g.top) * TRAVEL).clamp(0.0, TRAVEL)
+    }
+}
+
+impl<M, F> canvas::Program<M> for Fader<F>
+where
+    F: Fn(u8) -> M,
+{
+    type State = DragState;
+
+    fn update(
+        &self,
+        state: &mut DragState,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<M>> {
+        let g = self.geometry(bounds.size());
+        match event {
+            Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                if state.dragging {
+                    return None;
+                }
+                state.cap.step(self.position, *now).then(Action::request_redraw)
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let p = cursor.position_in(bounds)?;
+                if state.click() && !self.steady {
+                    state.dragging = false;
+                    return Some(Action::publish((self.on_change)(self.default)).and_capture());
+                }
+                let cap_y = self.position_to_y(&g, state.cap.shown.unwrap_or(self.position));
+                state.grab_offset = if (p.y - cap_y).abs() <= g.cap.height / 2.0 {
+                    p.y - cap_y
+                } else {
+                    0.0
+                };
+                state.dragging = true;
+                if self.steady || fineness() < 1.0 {
+                    // No jump: the cap moves slowly from where it is.
+                    state.start_pos = p.y;
+                    state.start_value = self.position;
+                    return Some(Action::capture());
+                }
+                let position = self.y_to_position(&g, p.y - state.grab_offset);
+                state.cap.snap(position);
+                let v = level_byte_to_cc(position.round() as u8);
+                Some(if self.changes(v) {
+                    Action::publish((self.on_change)(v)).and_capture()
+                } else {
+                    Action::capture()
+                })
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
+                let p = cursor.position()?;
+                // The cap follows the pointer exactly, also between two values.
+                let y = p.y - bounds.y;
+                let position = if self.steady || fineness() < 1.0 {
+                    let travel = (state.start_pos - y) / (g.bottom - g.top) * TRAVEL;
+                    (state.start_value + travel * fineness()).clamp(0.0, TRAVEL)
+                } else {
+                    self.y_to_position(&g, y - state.grab_offset)
+                };
+                state.cap.snap(position);
+                let v = level_byte_to_cc(position.round() as u8);
+                Some(if self.changes(v) {
+                    Action::publish((self.on_change)(v)).and_capture()
+                } else {
+                    Action::request_redraw().and_capture()
+                })
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
+                state.dragging = false;
+                Some(Action::capture())
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                let steps = wheel_steps(delta);
+                let v = clamp_u8(self.value as f32 + steps, 0, self.max);
+                self.changes(v).then(|| Action::publish((self.on_change)(v)).and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &DragState,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let g = self.geometry(bounds.size());
+
+        // Scale lines on both sides of the track.
+        for i in 0..=TICKS {
+            let y = self.position_to_y(&g, i as f32 * TRAVEL / TICKS as f32);
+            let (color, h) = if i % 5 == 0 { (self.tick_color, 2.0) } else { (style::TICK_MINOR, 1.0) };
+            for x in [g.track_x - TICK_GAP - g.tick_len, g.track_x + TICK_GAP] {
+                frame.fill_rectangle(Point::new(x, y - h / 2.0), Size::new(g.tick_len, h), color);
+            }
+        }
+
+        // Track.
+        let track = Path::line(Point::new(g.track_x, g.top - 10.0), Point::new(g.track_x, g.bottom + 10.0));
+        frame.stroke(
+            &track,
+            Stroke::default()
+                .with_color(style::BLACK)
+                .with_width(5.0)
+                .with_line_cap(LineCap::Round),
+        );
+
+        // Cap: grey upper half, white lower half, coloured line on the value.
+        let cy = self.position_to_y(&g, state.cap.shown.unwrap_or(self.position));
+        let top_left = Point::new(g.track_x - g.cap.width / 2.0, cy - g.cap.height / 2.0);
+        let mut band = |y: f32, h: f32, color: Color| {
+            frame.fill_rectangle(Point::new(top_left.x, y), Size::new(g.cap.width, h), color);
+        };
+        band(top_left.y, g.cap.height / 2.0, Color::from_rgb8(0xE4, 0xE4, 0xE4));
+        band(top_left.y, 2.0, Color::from_rgb8(0xD2, 0xD2, 0xD2));
+        band(cy, g.cap.height / 2.0, Color::from_rgb8(0xFA, 0xFA, 0xFA));
+        band(top_left.y + g.cap.height - 3.0, 3.0, style::TICK_MINOR);
+        band(cy - 2.5, 1.5, style::TICK_MINOR);
+        band(cy - 1.0, 3.0, self.cap_line);
+
+        // Scale numbers between the lines and the meter.
+        if g.labels {
+            let left = g.track_x + TICK_GAP + g.tick_len;
+            for (position, name) in TICK_LABELS {
+                let at = Point::new((left + g.meter_x) / 2.0, self.position_to_y(&g, position as f32));
+                label(&mut frame, name, at, 11.0, self.label_color);
+            }
+        }
+
+        // Meter bar(s).
+        for (i, reading) in self.meters.iter().enumerate() {
+            let x = g.meter_x + i as f32 * (g.meter_w + 2.0);
+            draw_meter(&mut frame, Rectangle::new(Point::new(x, g.top - 14.0), Size::new(g.meter_w, g.bottom - g.top + 28.0)), *reading);
+        }
+
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(&self, state: &DragState, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
+        if state.dragging {
+            mouse::Interaction::Grabbing
+        } else if cursor.is_over(bounds) {
+            mouse::Interaction::Grab
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+fn draw_meter(frame: &mut Frame, r: Rectangle, reading: Option<MeterReading>) {
+    let bg = Path::rounded_rectangle(r.position(), r.size(), 2.0.into());
+    frame.fill(&bg, style::BLACK);
+    let Some(m) = reading else { return };
+
+    let inner = Rectangle::new(
+        Point::new(r.x + 1.5, r.y + 1.5),
+        Size::new(r.width - 3.0, r.height - 3.0),
+    );
+    // 30 segments as in the mobile app: 18 green, 11 yellow, the last one red.
+    const SEGMENTS: usize = 30;
+    let gap = if inner.height >= 180.0 { 2.0 } else { 1.0 };
+    let pitch = (inner.height + gap) / SEGMENTS as f32;
+    let peak = ((m.peak * SEGMENTS as f32 + 0.5) as usize).min(SEGMENTS);
+    for i in 0..SEGMENTS {
+        let lit = (i as f32 + 0.5) / SEGMENTS as f32 <= m.level;
+        if !lit && i + 1 != peak {
+            continue;
+        }
+        let color = match i {
+            0..=17 => style::METER_GREEN,
+            18..=28 => style::METER_YELLOW,
+            _ => style::METER_RED,
+        };
+        let bottom = inner.y + inner.height - i as f32 * pitch;
+        frame.fill_rectangle(Point::new(inner.x, bottom - pitch + gap), Size::new(inner.width, pitch - gap), color);
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// Pan / balance wedge
+// ══════════════════════════════════════════════════════════════════════
+
+pub struct PanWedge<F> {
+    value: u8,
+    on_change: F,
+    background: Color,
+    wedge: Color,
+    marker: Color,
+}
+
+pub fn pan_wedge<'a, M: 'a, F>(
+    value: u8,
+    on_change: F,
+    background: Color,
+    (wedge, marker): (Color, Color),
+    height: f32,
+) -> Element<'a, M>
+where
+    F: Fn(u8) -> M + 'a,
+{
+    canvas::Canvas::new(PanWedge { value, on_change, background, wedge, marker })
+        .width(Length::Fill)
+        .height(Length::Fixed(height))
+        .into()
+}
+
+const PAN_PAD: f32 = 8.0;
+
+impl<F> PanWedge<F> {
+    fn x_to_value(&self, width: f32, x: f32) -> u8 {
+        let t = (x - PAN_PAD) / (width - 2.0 * PAN_PAD);
+        clamp_u8(t * 127.0, 0, 127)
+    }
+}
+
+impl<M, F> canvas::Program<M> for PanWedge<F>
+where
+    F: Fn(u8) -> M,
+{
+    type State = DragState;
+
+    fn update(&self, state: &mut DragState, event: &Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Action<M>> {
+        let publish = |v: u8| {
+            Some(if v != self.value {
+                Action::publish((self.on_change)(v)).and_capture()
+            } else {
+                Action::capture()
+            })
+        };
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let p = cursor.position_in(bounds)?;
+                if state.click() {
+                    state.dragging = false;
+                    return publish(64);
+                }
+                state.dragging = true;
+                publish(self.x_to_value(bounds.width, p.x))
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
+                let p = cursor.position()?;
+                publish(self.x_to_value(bounds.width, p.x - bounds.x))
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
+                state.dragging = false;
+                Some(Action::capture())
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                let v = clamp_u8(self.value as f32 + wheel_steps(delta) * 2.0, 0, 127);
+                (v != self.value).then(|| Action::publish((self.on_change)(v)).and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(&self, _state: &DragState, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let (w, h) = (bounds.width, bounds.height);
+        if self.background.a > 0.0 {
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.background);
+        }
+        let cx = w / 2.0;
+        let cy = h / 2.0;
+        let outer = h * 0.4;
+        let inner = h * 0.16;
+        let left = Path::new(|b| {
+            b.move_to(Point::new(PAN_PAD, cy - outer));
+            b.line_to(Point::new(cx, cy - inner));
+            b.line_to(Point::new(cx, cy + inner));
+            b.line_to(Point::new(PAN_PAD, cy + outer));
+            b.close();
+        });
+        let right = Path::new(|b| {
+            b.move_to(Point::new(w - PAN_PAD, cy - outer));
+            b.line_to(Point::new(cx, cy - inner));
+            b.line_to(Point::new(cx, cy + inner));
+            b.line_to(Point::new(w - PAN_PAD, cy + outer));
+            b.close();
+        });
+        frame.fill(&left, self.wedge);
+        frame.fill(&right, self.wedge);
+
+        let x = PAN_PAD + (self.value as f32 / 127.0) * (w - 2.0 * PAN_PAD);
+        frame.fill_rectangle(Point::new(x - 1.5, cy - h * 0.46), Size::new(3.0, h * 0.92), self.marker);
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(&self, state: &DragState, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
+        if state.dragging || cursor.is_over(bounds) {
+            mouse::Interaction::ResizingHorizontally
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// Rotary knob
+// ══════════════════════════════════════════════════════════════════════
+
+/// How the value maps to the ring.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KnobScale {
+    /// Evenly over the range.
+    Linear,
+    /// Evenly, but drawn from the centre outwards (balance).
+    Centred,
+    /// A level, turned like the mixer's own faders. Holds the exact position.
+    Level(u8),
+}
+
+/// Colours and captions of a knob.
+#[derive(Debug, Clone)]
+pub struct KnobLook {
+    pub disc: Color,
+    pub track: Color,
+    /// Second, smaller line in the middle.
+    pub detail: String,
+    /// Caption in the gap at the bottom.
+    pub foot: String,
+}
+
+impl Default for KnobLook {
+    fn default() -> Self {
+        Self { disc: style::BLACK, track: style::PANEL_BG, detail: String::new(), foot: String::new() }
+    }
+}
+
+pub struct Knob<F> {
+    value: u8,
+    min: u8,
+    max: u8,
+    default: u8,
+    label: String,
+    on_change: F,
+    enabled: bool,
+    scale: KnobScale,
+    look: KnobLook,
+}
+
+impl<F> Knob<F> {
+    pub fn new(value: u8, range: std::ops::RangeInclusive<u8>, default: u8, label: String, on_change: F) -> Self {
+        Self {
+            value,
+            min: *range.start(),
+            max: *range.end(),
+            default,
+            label,
+            on_change,
+            enabled: true,
+            scale: KnobScale::Linear,
+            look: KnobLook::default(),
+        }
+    }
+
+    /// A level knob; `exact` is the mixer's own position when known.
+    pub fn level(value: u8, exact: Option<u8>, label: String, on_change: F) -> Self {
+        let position = exact.unwrap_or_else(|| level_cc_to_byte(value));
+        Self::new(value, 0..=127, UNITY_CC, label, on_change).scale(KnobScale::Level(position))
+    }
+
+    pub fn scale(mut self, scale: KnobScale) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    pub fn look(mut self, look: KnobLook) -> Self {
+        self.look = look;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Fills its cell; the knob itself is as large as fits, up to `max_size`.
+    pub fn view<'a, M: 'a>(self, max_size: f32) -> Element<'a, M>
+    where
+        F: Fn(u8) -> M + 'a,
+    {
+        iced::widget::container(canvas::Canvas::new(self).width(Length::Fill).height(Length::Fill))
+            .max_width(max_size)
+            .max_height(max_size)
+            .into()
+    }
+
+    /// Whether `v` has to be sent, see `Fader::changes`.
+    fn changes(&self, v: u8) -> bool {
+        v != self.value || (v == 0 && matches!(self.scale, KnobScale::Level(1..)))
+    }
+
+    /// Turn of the knob, 0.0 ..= 1.0.
+    fn turn(&self) -> f32 {
+        match self.scale {
+            KnobScale::Level(position) => position as f32 / TRAVEL,
+            _ => (self.value.clamp(self.min, self.max) - self.min) as f32 / (self.max - self.min).max(1) as f32,
+        }
+    }
+
+    fn value_at(&self, turn: f32) -> u8 {
+        let turn = turn.clamp(0.0, 1.0);
+        match self.scale {
+            KnobScale::Level(_) => level_byte_to_cc((turn * TRAVEL).round() as u8),
+            _ => clamp_u8(self.min as f32 + turn * (self.max - self.min) as f32, self.min, self.max),
+        }
+    }
+}
+
+const KNOB_START: f32 = 112.5;
+const KNOB_SWEEP: f32 = 315.0;
+
+impl<M, F> canvas::Program<M> for Knob<F>
+where
+    F: Fn(u8) -> M,
+{
+    type State = DragState;
+
+    fn update(&self, state: &mut DragState, event: &Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Action<M>> {
+        if !self.enabled {
+            return None;
+        }
+        let publish = |v: u8| {
+            Some(if self.changes(v) {
+                Action::publish((self.on_change)(v)).and_capture()
+            } else {
+                Action::capture()
+            })
+        };
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let p = cursor.position_in(bounds)?;
+                if state.click() {
+                    state.dragging = false;
+                    return publish(self.default);
+                }
+                state.dragging = true;
+                state.start_pos = p.y;
+                state.start_value = self.turn();
+                state.angle = (p.y - bounds.height / 2.0).atan2(p.x - bounds.width / 2.0);
+                Some(Action::capture())
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
+                let p = cursor.position()?;
+                if CIRCULAR.load(Ordering::Relaxed) {
+                    let angle = (p.y - bounds.center_y()).atan2(p.x - bounds.center_x());
+                    let turn = state.start_value + sweep_between(state.angle, angle) * fineness();
+                    state.start_value = turn.clamp(0.0, 1.0);
+                    state.angle = angle;
+                    return publish(self.value_at(state.start_value));
+                }
+                let dy = state.start_pos - (p.y - bounds.y);
+                publish(self.value_at(state.start_value + dy / 180.0 * fineness()))
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
+                state.dragging = false;
+                Some(Action::capture())
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                let v = clamp_u8(self.value as f32 + wheel_steps(delta), self.min, self.max);
+                self.changes(v).then(|| Action::publish((self.on_change)(v)).and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(&self, _state: &DragState, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let c = frame.center();
+        let r = bounds.width.min(bounds.height) / 2.0 - 1.0;
+        let ring_w = r * 0.25;
+        let ring_r = r * 0.95 - ring_w / 2.0;
+
+        frame.fill(&Path::circle(c, r), self.look.disc);
+        let mut arc = |from: f32, to: f32, color: Color| {
+            let path = Path::new(|b| {
+                b.arc(Arc {
+                    center: c,
+                    radius: ring_r,
+                    start_angle: Radians((KNOB_START + KNOB_SWEEP * from).to_radians()),
+                    end_angle: Radians((KNOB_START + KNOB_SWEEP * to).to_radians()),
+                })
+            });
+            frame.stroke(&path, Stroke::default().with_color(color).with_width(ring_w));
+        };
+        arc(0.0, 1.0, self.look.track);
+        if self.enabled {
+            let turn = self.turn();
+            let (from, to) = match self.scale {
+                KnobScale::Centred => (turn.min(0.5), turn.max(0.5)),
+                _ => (0.0, turn),
+            };
+            if to - from > 0.005 {
+                arc(from, to, style::WHITE);
+            }
+        }
+
+        let size = (r * 0.26).clamp(11.0, 18.0);
+        let text_color = if self.enabled { style::WHITE } else { style::DIM_TEXT };
+        if self.look.detail.is_empty() {
+            label(&mut frame, self.label.clone(), c, size, text_color);
+        } else {
+            label(&mut frame, self.label.clone(), Point::new(c.x, c.y - size * 0.55), size, text_color);
+            label(&mut frame, self.look.detail.clone(), Point::new(c.x, c.y + size * 0.65), (size * 0.8).max(10.0), style::SOFT_TEXT);
+        }
+        if !self.look.foot.is_empty() {
+            let fit = if self.look.foot.len() > 4 { 0.15 } else { 0.2 };
+            label(&mut frame, self.look.foot.clone(), Point::new(c.x, c.y + r * 0.86), (r * fit).clamp(9.0, 16.0), text_color);
+        }
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(&self, state: &DragState, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
+        if !self.enabled {
+            mouse::Interaction::default()
+        } else if state.dragging || cursor.is_over(bounds) {
+            mouse::Interaction::ResizingVertically
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// Band EQ graph
+// ══════════════════════════════════════════════════════════════════════
+
+pub struct EqGraph<F> {
+    values: Vec<u8>,
+    on_change: F,
+}
+
+/// Interactive EQ: one column per band, values 0..=127 with 64 = flat.
+pub fn eq_graph<'a, M: 'a, F>(values: Vec<u8>, on_change: F) -> Element<'a, M>
+where
+    F: Fn(usize, u8) -> M + 'a,
+{
+    canvas::Canvas::new(EqGraph { values, on_change })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+const EQ_FLAT: u8 = 64;
+
+impl<F> EqGraph<F> {
+    fn node_radius(&self, size: Size) -> f32 {
+        let col_w = size.width / self.values.len() as f32;
+        (col_w * 0.16).clamp(9.0, 14.0)
+    }
+    fn top_bottom(&self, size: Size) -> (f32, f32) {
+        let r = self.node_radius(size);
+        (r + 6.0, size.height - r - 6.0)
+    }
+    fn value_to_y(&self, size: Size, v: f32) -> f32 {
+        let (top, bottom) = self.top_bottom(size);
+        bottom - (v / 127.0) * (bottom - top)
+    }
+    fn y_to_value(&self, size: Size, y: f32) -> u8 {
+        let (top, bottom) = self.top_bottom(size);
+        clamp_u8((bottom - y) / (bottom - top) * 127.0, 0, 127)
+    }
+    fn band_at(&self, size: Size, x: f32) -> usize {
+        let n = self.values.len();
+        ((x / size.width * n as f32).floor().max(0.0) as usize).min(n - 1)
+    }
+}
+
+impl<M, F> canvas::Program<M> for EqGraph<F>
+where
+    F: Fn(usize, u8) -> M,
+{
+    type State = DragState;
+
+    fn update(&self, state: &mut DragState, event: &Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Action<M>> {
+        let size = bounds.size();
+        let publish = |band: usize, v: u8| {
+            Some(if v != self.values[band] {
+                Action::publish((self.on_change)(band, v)).and_capture()
+            } else {
+                Action::capture()
+            })
+        };
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let p = cursor.position_in(bounds)?;
+                let band = self.band_at(size, p.x);
+                if state.click() && state.band == band {
+                    state.dragging = false;
+                    return publish(band, EQ_FLAT);
+                }
+                state.band = band;
+                let node_y = self.value_to_y(size, self.values[band] as f32);
+                state.grab_offset = if (p.y - node_y).abs() <= self.node_radius(size) { p.y - node_y } else { 0.0 };
+                state.dragging = true;
+                publish(band, self.y_to_value(size, p.y - state.grab_offset))
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
+                let p = cursor.position()?;
+                publish(state.band, self.y_to_value(size, p.y - bounds.y - state.grab_offset))
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
+                state.dragging = false;
+                Some(Action::capture())
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                let p = cursor.position_in(bounds)?;
+                let band = self.band_at(size, p.x);
+                let v = clamp_u8(self.values[band] as f32 + wheel_steps(delta), 0, 127);
+                (v != self.values[band]).then(|| Action::publish((self.on_change)(band, v)).and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(&self, _state: &DragState, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let size = bounds.size();
+        let n = self.values.len();
+        let col_w = size.width / n as f32;
+        let zero_y = self.value_to_y(size, EQ_FLAT as f32);
+
+        // Background, fading from light to dark.
+        let shade = canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, size.height))
+            .add_stop(0.0, Color::from_rgb8(0x4A, 0x4A, 0x4A))
+            .add_stop(1.0, style::PANEL_BG);
+        frame.fill_rectangle(Point::ORIGIN, size, canvas::Gradient::Linear(shade));
+
+        // Dotted centre lines.
+        let (top, bottom) = self.top_bottom(size);
+        for i in 0..n {
+            let x = col_w * (i as f32 + 0.5);
+            let mut y = top;
+            while y <= bottom {
+                frame.fill_rectangle(Point::new(x - 1.5, y - 3.0), Size::new(3.0, 6.0), Color::from_rgb8(0xAA, 0xAA, 0xAA));
+                y += (bottom - top) / 10.0;
+            }
+        }
+
+        // Curve through the nodes, flat towards the edges.
+        let pts: Vec<Point> = self
+            .values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| Point::new(col_w * (i as f32 + 0.5), self.value_to_y(size, *v as f32)))
+            .collect();
+        let curve = |b: &mut canvas::path::Builder| {
+            b.line_to(Point::new(0.0, pts[0].y));
+            b.line_to(pts[0]);
+            for w in pts.windows(2) {
+                let mid = (w[1].x - w[0].x) / 2.0;
+                b.bezier_curve_to(Point::new(w[0].x + mid, w[0].y), Point::new(w[1].x - mid, w[1].y), w[1]);
+            }
+            b.line_to(Point::new(size.width, pts[n - 1].y));
+        };
+        let area = Path::new(|b| {
+            b.move_to(Point::new(0.0, zero_y));
+            curve(b);
+            b.line_to(Point::new(size.width, zero_y));
+            b.close();
+        });
+        frame.fill(&area, Color::from_rgba8(0xC8, 0xC8, 0xC8, 0.35));
+        let line = Path::new(|b| {
+            b.move_to(Point::new(0.0, pts[0].y));
+            curve(b);
+        });
+        frame.stroke(&line, Stroke::default().with_color(Color::from_rgb8(0xE0, 0xE0, 0xE0)).with_width(2.0));
+
+        // 0 dB reference line.
+        frame.fill_rectangle(Point::new(0.0, zero_y - 1.0), Size::new(size.width, 2.0), style::WHITE);
+
+        // Column separators and frame.
+        for i in 1..n {
+            let x = col_w * i as f32;
+            frame.fill_rectangle(Point::new(x - 0.5, 0.0), Size::new(1.0, size.height), style::BLACK);
+        }
+        frame.stroke(
+            &Path::rectangle(Point::ORIGIN, size),
+            Stroke::default().with_color(style::BLACK).with_width(2.0),
+        );
+
+        // Nodes.
+        let r = self.node_radius(size);
+        for p in &pts {
+            frame.fill(&Path::circle(*p, r + 1.5), Color::from_rgb8(0x20, 0x20, 0x20));
+            frame.fill(&Path::circle(*p, r), Color::from_rgb8(0xFA, 0xFA, 0xFA));
+            let upper = Path::new(|b| {
+                b.arc(Arc { center: *p, radius: r, start_angle: Radians(std::f32::consts::PI), end_angle: Radians(std::f32::consts::TAU) });
+                b.close();
+            });
+            frame.fill(&upper, Color::from_rgb8(0xE4, 0xE4, 0xE4));
+            frame.fill_rectangle(Point::new(p.x - r, p.y - 0.75), Size::new(r * 2.0, 1.5), Color::from_rgb8(0x70, 0x70, 0x70));
+        }
+
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(&self, state: &DragState, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
+        if state.dragging {
+            mouse::Interaction::Grabbing
+        } else if cursor.is_over(bounds) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fader_travel_matches_the_mixer() {
+        let f = Fader {
+            value: 0,
+            position: 0.0,
+            max: 127,
+            default: UNITY_CC,
+            on_change: |_: u8| (),
+            cap_line: Color::BLACK,
+            tick_color: Color::WHITE,
+            label_color: Color::WHITE,
+            meters: vec![None],
+            steady: false,
+        };
+        let g = f.geometry(Size::new(120.0, 400.0));
+        let middle = (g.top + g.bottom) / 2.0;
+        // Half way up is -10 dB, the top is +10 dB, the bottom is off.
+        assert!((f.position_to_y(&g, 128.0) - middle).abs() < 1.0);
+        let db = |y| crate::service::ble_protocol::level_byte_to_db(f.y_to_position(&g, y).round() as u8);
+        assert!((db(middle) + 10.0).abs() < 0.2);
+        assert_eq!(db(g.top), 10.0);
+        assert_eq!(db(g.bottom), -144.0);
+    }
+
+    #[test]
+    fn cap_glides_smoothly_and_settles_quickly() {
+        let start = Instant::now();
+        let mut cap = CapGlide::default();
+        assert!(!cap.step(0.0, start));
+        // A jump after a long rest must not be shown in one frame.
+        let mut now = start + Duration::from_secs(5);
+        assert!(cap.step(100.0, now));
+        let first = cap.shown.unwrap();
+        assert!(first > 30.0 && first < 70.0, "{first}");
+        let mut previous = first;
+        for _ in 0..3 {
+            now += Duration::from_micros(16_667);
+            cap.step(100.0, now);
+            let shown = cap.shown.unwrap();
+            assert!(shown > previous && shown <= 100.0);
+            previous = shown;
+        }
+        assert!(previous > 93.0, "after four frames: {previous}");
+        for _ in 0..10 {
+            now += Duration::from_micros(16_667);
+            cap.step(100.0, now);
+        }
+        assert_eq!(cap.shown, Some(100.0));
+        assert!(cap.last_frame.is_none());
+    }
+
+    #[test]
+    fn level_knob_turns_like_the_fader() {
+        let knob = Knob::level(UNITY_CC, Some(191), String::new(), |_: u8| ());
+        // 0 dB is three quarters of the way round, as in the mobile app.
+        assert!((knob.turn() - 0.75).abs() < 0.01);
+        assert_eq!(knob.value_at(0.75), UNITY_CC);
+        assert_eq!(knob.value_at(0.0), 0);
+        assert_eq!(knob.value_at(2.0), 127);
+    }
+
+    #[test]
+    fn clicking_the_headphone_fader_never_changes_the_level() {
+        let fader = steady(114, |v| v);
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(112.0, 400.0));
+        let mut state = DragState::default();
+        let at = |y: f32| mouse::Cursor::Available(Point::new(56.0, y));
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        // A double click close to +10 dB, then a drag of one pixel.
+        for _ in 0..2 {
+            let action = canvas::Program::update(&fader, &mut state, &press, bounds, at(40.0)).unwrap();
+            assert_eq!(action.into_inner().0, None);
+        }
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: Point::new(56.0, 39.0) });
+        let action = canvas::Program::update(&fader, &mut state, &moved, bounds, at(39.0)).unwrap();
+        assert!(action.into_inner().0.is_none_or(|v| v.abs_diff(fader.value) <= 1));
+    }
+
+    #[test]
+    fn a_level_just_above_zero_can_be_pulled_down() {
+        let knob = |position| Knob::level(0, Some(position), String::new(), |_: u8| ());
+        assert!(knob(7).changes(0));
+        assert!(!knob(0).changes(0));
+    }
+
+    #[test]
+    fn circular_gesture_follows_the_ring() {
+        let full = KNOB_SWEEP.to_radians();
+        assert!((sweep_between(0.0, 0.5) - 0.5 / full).abs() < 1e-5);
+        // Across the point where angles jump from +180 to -180 degrees.
+        assert!((sweep_between(3.1, -3.1) - 0.0831853 / full).abs() < 1e-4);
+    }
+
+    #[test]
+    fn numbered_ticks_sit_on_main_lines() {
+        for (position, _) in TICK_LABELS {
+            let nearest = (position as f32 / TRAVEL * TICKS as f32).round() as u8;
+            assert_eq!(nearest % 5, 0);
+            assert!((nearest as f32 * TRAVEL / TICKS as f32 - position as f32).abs() < 1.0);
+        }
+    }
+}

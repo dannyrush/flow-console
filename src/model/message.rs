@@ -1,11 +1,16 @@
+use crate::extras::Extra;
+
 use super::channels::{BusId, BusIdx, ChannelId, FxSlotId};
-use super::flow8::SyncInterval;
-use super::page::Page;
-use iced::Theme;
+use super::page::{MixTarget, Page};
 
 #[derive(Debug, Clone)]
 pub enum InterfaceMessage {
     NavigateTo(Page),
+    CloseRequested(iced::window::Id),
+    ShowWindow(Option<iced::window::Id>),
+    SelectMixTarget(MixTarget),
+    ToggleBle,
+    SkipPairing,
     RetryConnection,
     Disconnect,
 
@@ -42,20 +47,13 @@ pub enum InterfaceMessage {
     LoadSnapshot(u8),
     ResetMixer,
 
-    ThemeChanged(Theme),
-    SyncIntervalChanged(SyncInterval),
+    /// Snapshots, routing, inputs, STAGE layout and preferences.
+    Extra(Extra),
+
     OpenManual,
     OpenRepository,
-    OpenDonation,
+    OpenOriginal,
     CopyDebugLog,
     SaveDebugLog,
-    #[cfg(any(debug_assertions, feature = "dev-tools"))]
-    CopyHexDump,
     Tick,
-    BleConnect,
-    BleRequestDump,
-    #[cfg(any(debug_assertions, feature = "dev-tools"))]
-    CalibrateStart,
-    #[cfg(any(debug_assertions, feature = "dev-tools"))]
-    DigestRun,
 }

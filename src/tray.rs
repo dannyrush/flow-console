@@ -1,0 +1,264 @@
+//! Icon next to the clock (Windows). It lives in a thread of its own with a
+//! hidden window; what the user picks arrives through [`Tray::events`].
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayEvent {
+    Open,
+    Exit,
+}
+
+#[cfg(windows)]
+pub use win::{only_copy, Tray};
+
+#[cfg(windows)]
+mod win {
+    use super::TrayEvent;
+    use std::cell::RefCell;
+    use std::sync::mpsc;
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    fn window_class(demo: bool) -> PCWSTR {
+        if demo { w!("Flow8ControllerTrayDemo") } else { w!("Flow8ControllerTray") }
+    }
+    /// Mouse events on the icon; the event is in `lparam`.
+    const ICON_MESSAGE: u32 = WM_APP + 1;
+    /// Sent by a second copy of the program.
+    const SHOW_MESSAGE: u32 = WM_APP + 2;
+    const MENU_OPEN: usize = 1;
+    const MENU_EXIT: usize = 2;
+    /// The program icon, as embedded by build.rs.
+    const ICON_RESOURCE: PCWSTR = PCWSTR(std::ptr::without_provenance(1));
+
+    struct Shared {
+        events: mpsc::Sender<TrayEvent>,
+        icon: HICON,
+        /// Broadcast when the taskbar has been restarted and forgot its icons.
+        taskbar_created: u32,
+    }
+
+    thread_local! {
+        static SHARED: RefCell<Option<Shared>> = const { RefCell::new(None) };
+    }
+
+    pub struct Tray {
+        events: mpsc::Receiver<TrayEvent>,
+        window: isize,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Tray {
+        /// Shows the icon. None when Windows does not accept it.
+        pub fn new(demo: bool) -> Option<Self> {
+            let (events_tx, events) = mpsc::channel();
+            let (ready_tx, ready) = mpsc::channel();
+            let thread = std::thread::Builder::new()
+                .name("tray".into())
+                .spawn(move || run(events_tx, ready_tx, demo))
+                .ok()?;
+            let window = ready.recv().ok().flatten()?;
+            Some(Self { events, window, thread: Some(thread) })
+        }
+
+        pub fn events(&self) -> Vec<TrayEvent> {
+            self.events.try_iter().collect()
+        }
+    }
+
+    impl Drop for Tray {
+        fn drop(&mut self) {
+            let window = HWND(self.window as *mut _);
+            if unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok() {
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
+    }
+
+    /// Held for as long as the program runs; Windows lets go of it even after
+    /// a crash.
+    pub struct OnlyCopy(#[allow(dead_code)] Option<HANDLE>);
+
+    /// None when another copy is running; its window has then been brought up.
+    /// The demo counts separately.
+    pub fn only_copy(title: &str, demo: bool) -> Option<OnlyCopy> {
+        let name = if demo { w!("Local\\Flow8ControllerDemo") } else { w!("Local\\Flow8Controller") };
+        let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        // The other copy may still be opening its window, or just ending.
+        for _ in 0..30 {
+            unsafe {
+                let Ok(mutex) = CreateMutexW(None, false, name) else { return Some(OnlyCopy(None)) };
+                if GetLastError() != ERROR_ALREADY_EXISTS {
+                    return Some(OnlyCopy(Some(mutex)));
+                }
+                let _ = CloseHandle(mutex);
+                if show_running_copy(&title, demo) {
+                    return None;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
+    }
+
+    /// Through the tray icon when there is one, else the window itself.
+    unsafe fn show_running_copy(title: &[u16], demo: bool) -> bool {
+        let tray = FindWindowW(window_class(demo), PCWSTR::null());
+        let Some(window) = tray.clone().or_else(|_| FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr()))).ok() else {
+            return false;
+        };
+        let mut process = 0;
+        GetWindowThreadProcessId(window, Some(&mut process));
+        let _ = AllowSetForegroundWindow(process);
+        if tray.is_ok() {
+            return PostMessageW(Some(window), SHOW_MESSAGE, WPARAM(0), LPARAM(0)).is_ok();
+        }
+        if !IsWindowVisible(window).as_bool() {
+            return false;
+        }
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindowAsync(window, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(window);
+        true
+    }
+
+    fn icon_data(window: HWND, icon: HICON) -> NOTIFYICONDATAW {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: window,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: ICON_MESSAGE,
+            hIcon: icon,
+            ..Default::default()
+        };
+        for (to, from) in data.szTip.iter_mut().zip("FLOW Console".encode_utf16()) {
+            *to = from;
+        }
+        data
+    }
+
+    fn run(events: mpsc::Sender<TrayEvent>, ready: mpsc::Sender<Option<isize>>, demo: bool) {
+        unsafe {
+            let window = create(events, window_class(demo));
+            let _ = ready.send(window.map(|w| w.0 as isize));
+            if window.is_none() {
+                return;
+            }
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+
+    unsafe fn create(events: mpsc::Sender<TrayEvent>, class: PCWSTR) -> Option<HWND> {
+        let instance = GetModuleHandleW(None).ok()?.into();
+        // Fails harmlessly when the class is still there from the last time.
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(on_message),
+            hInstance: instance,
+            lpszClassName: class,
+            ..Default::default()
+        });
+        let size = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        let icon = LoadImageW(Some(instance), ICON_RESOURCE, IMAGE_ICON, size.0, size.1, LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+            .ok()?;
+        let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
+        SHARED.with_borrow_mut(|s| *s = Some(Shared { events, icon, taskbar_created }));
+        // An ordinary window that is never shown: message-only windows do not
+        // get the TaskbarCreated broadcast.
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW, class, PCWSTR::null(), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None,
+        )
+        .ok()?;
+        if !Shell_NotifyIconW(NIM_ADD, &icon_data(window, icon)).as_bool() {
+            let _ = DestroyWindow(window);
+            return None;
+        }
+        Some(window)
+    }
+
+    fn report(event: TrayEvent) {
+        SHARED.with_borrow(|s| {
+            if let Some(shared) = s {
+                let _ = shared.events.send(event);
+            }
+        });
+    }
+
+    unsafe fn show_menu(window: HWND) {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open FLOW Console"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit"));
+        let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&mut at);
+        // Without this the menu would stay open after a click elsewhere.
+        let _ = SetForegroundWindow(window);
+        let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, at.x, at.y, None, window, None);
+        let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+    }
+
+    unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match message {
+            ICON_MESSAGE => match lparam.0 as u32 {
+                WM_LBUTTONUP => report(TrayEvent::Open),
+                WM_RBUTTONUP => show_menu(window),
+                _ => {}
+            },
+            SHOW_MESSAGE => report(TrayEvent::Open),
+            WM_COMMAND => match wparam.0 & 0xFFFF {
+                MENU_OPEN => report(TrayEvent::Open),
+                MENU_EXIT => report(TrayEvent::Exit),
+                _ => {}
+            },
+            WM_DESTROY => {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &icon_data(window, HICON::default()));
+                PostQuitMessage(0);
+            }
+            _ => {
+                let icon = SHARED.with_borrow(|s| s.as_ref().filter(|s| s.taskbar_created == message).map(|s| s.icon));
+                let Some(icon) = icon else { return DefWindowProcW(window, message, wparam, lparam) };
+                let _ = Shell_NotifyIconW(NIM_ADD, &icon_data(window, icon));
+            }
+        }
+        LRESULT(0)
+    }
+}
+
+/// Other systems: there is no icon, so closing the window ends the program.
+#[cfg(not(windows))]
+pub struct Tray;
+
+#[cfg(not(windows))]
+impl Tray {
+    pub fn new(_demo: bool) -> Option<Self> {
+        None
+    }
+    pub fn events(&self) -> Vec<TrayEvent> {
+        Vec::new()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn only_copy(_title: &str, _demo: bool) -> Option<()> {
+    Some(())
+}

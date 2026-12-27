@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-const LOG_FILENAME: &str = "flow8-midi.log";
+const LOG_FILENAME: &str = "flow-console.log";
 const RING_BUFFER_CAPACITY: usize = 2000;
 
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -48,7 +48,7 @@ fn timestamp() -> String {
 
 fn system_diagnostics() -> String {
     format!(
-        "OS: {} {} ({})\nHostname: {}\nApp: FLOW 8 MIDI Controller v{}",
+        "OS: {} {} ({})\nHostname: {}\nApp: FLOW Console v{}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         std::env::consts::FAMILY,
@@ -70,7 +70,7 @@ pub fn init() {
         .unwrap_or_else(|| PathBuf::from(LOG_FILENAME));
 
     let header = format!(
-        "=== FLOW 8 MIDI Controller v{} ===\n{}",
+        "=== FLOW Console v{} ===\n{}",
         env!("CARGO_PKG_VERSION"),
         system_diagnostics()
     );

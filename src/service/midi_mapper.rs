@@ -20,25 +20,20 @@ pub fn match_midi_command(
 
     match *message {
         InterfaceMessage::NavigateTo(_)
+        | InterfaceMessage::CloseRequested(_)
+        | InterfaceMessage::ShowWindow(_)
+        | InterfaceMessage::SelectMixTarget(_)
+        | InterfaceMessage::ToggleBle
+        | InterfaceMessage::SkipPairing
         | InterfaceMessage::RetryConnection
         | InterfaceMessage::Disconnect
-        | InterfaceMessage::ThemeChanged(_)
+        | InterfaceMessage::Extra(_)
         | InterfaceMessage::OpenManual
         | InterfaceMessage::OpenRepository
-        | InterfaceMessage::OpenDonation
+        | InterfaceMessage::OpenOriginal
         | InterfaceMessage::CopyDebugLog
         | InterfaceMessage::SaveDebugLog
-        | InterfaceMessage::Tick
-        | InterfaceMessage::BleConnect
-        | InterfaceMessage::BleRequestDump
-        | InterfaceMessage::SyncIntervalChanged(_) => {}
-
-        #[cfg(any(debug_assertions, feature = "dev-tools"))]
-        InterfaceMessage::CopyHexDump => {}
-        #[cfg(any(debug_assertions, feature = "dev-tools"))]
-        InterfaceMessage::CalibrateStart => {}
-        #[cfg(any(debug_assertions, feature = "dev-tools"))]
-        InterfaceMessage::DigestRun => {}
+        | InterfaceMessage::Tick => {}
 
         // --- Input Channels (MIDI Ch = channel_id) ---
         InterfaceMessage::Mute(ch, value) => send_cc(conn, ch, 5, if !value { 127 } else { 0 }),

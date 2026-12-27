@@ -1,6 +1,6 @@
 # Behringer FLOW 8 — MIDI Implementation Research
 
-> This is a technical reference for the FLOW 8's MIDI and BLE protocol internals. For general usage instructions, see the **[User Manual](./MANUAL.md)**. For calibration and digest tool usage, see the **[Developer Manual](./DEV_MANUAL.md)**.
+> This is a technical reference for the FLOW 8's MIDI and BLE protocol internals. For general usage instructions, see the **[User Manual](./MANUAL.md)**.
 
 ## Overview
 
@@ -755,7 +755,7 @@ PHASE 10 — MIDI Dump (t=620.19s)
 
 **BLE from desktop is implemented**: The static auth key is hardcoded, the 0x4B dump trigger is used to sync state from the mixer, and snapshot names are fetched via the 0x07/0x27 exchange. The connection is managed by the `btleplug` crate in `src/service/ble.rs`.
 
-> **Known limitation (Windows):** BLE subscribe for snapshot name notifications may fail with `"The attribute cannot be written."` (HRESULT 0x80650003). This is a platform-level issue. Snapshots still load — only names are unavailable.
+> **Windows notifications (solved, 2026-12-27):** the mixer's characteristic has NOTIFY but **no CCCD descriptor** (service handles `0x0009..0x000f` leave no room for one); it notifies any client right after the handshake. WinRT, and so btleplug, refuses to subscribe without a CCCD (HRESULT `0x80650003`, "ATT error 3", produced locally by Windows in ~2 ms) and never delivers the data. Pairing or encryption does not change this. The Win32 call `BluetoothGATTRegisterEvent` registers a local listener only and delivers everything; see `src/service/ble_winrt.rs`. Physical fader moves arrive as `0x06 [channel, bus, level]` every ~60 ms, meters as `0x22` every ~300 ms.
 
 ***
 
@@ -841,3 +841,143 @@ PHASE 10 — MIDI Dump (t=620.19s)
 
 * \[ ] Determine if firmware updates have changed the protocol or auth key
 * \[ ] **Test if the static auth key is per-device or universal across all FLOW 8 units** — The key `3901fd06...` was captured from a single unit. The implementation hardcodes it but is designed to be configurable in the future.
+
+---
+
+## BLE protocol: reference from the FLOW Mix app (APK analysis, 2026-12)
+
+Source: the native library `libcom_musicgroup_xairbt.so` (x86_64 build) inside the official FLOW Mix Android APK. It holds the XAIRClient protocol engine and a table-driven message schema. Everything below was read from constants, the command table and the field schema in that library, for interoperability only. No code was copied. Items marked *(captured)* also match earlier BLE captures.
+
+### Framing
+
+Each BLE write or notification on characteristic `0034594a-…` is one frame:
+
+```
+single fragment:  [type] [0x01]                  [payload…] [checksum]
+multi fragment:   [type] [count] [seq] [index]   [payload…] [checksum]
+```
+
+`checksum` = sum of all preceding bytes, mod 256 *(captured)*. `count` is the number of fragments. `seq` is a message sequence number shared by all fragments of one message. `index` is 0-based. Each fragment's payload is at most MTU − 5 bytes. The receiver concatenates fragment payloads in index order.
+
+### Payload encoding
+
+Payload fields are written in schema order with no padding:
+
+| Schema kind | Wire bytes |
+|---|---|
+| u8 / slot | 1 byte |
+| u16 | 2 bytes, **big-endian** |
+| u32 (delay) | 4 bytes, big-endian |
+| bool | **bit-packed**: consecutive bools share one byte, LSB first (8 per byte); any non-bool field starts a new byte |
+| fix8 (scaled float) | 1 byte, scale listed below |
+| string | 1 length byte + characters (no terminator) |
+| array[N] | N elements back to back |
+| struct | its fields, in order |
+
+fix8 scales (byte `b` → value):
+
+| Scale | Used for | Decode |
+|---|---|---|
+| 1 pan | pan, balance | `(b − 127) / 127` → −1…+1 (127 = centre) |
+| 2 linear | compressor ("squeezer") | `b / 255` → 0…1 |
+| 3 level | fader levels, sends, meters | 256-entry dB table: 0 = −144 dB (off), 191 = 0 dB, 255 = +10 dB |
+| 4 EQ gain | PEQ/GEQ gain | `(b − 127) / 127 × 15` dB |
+| 5 gain | input gain, limiter | `b / 2 − 60` dB |
+| 6 Q | EQ Q | lookup function (not decoded yet) |
+
+The level table is piecewise linear. The upper part is exactly `dB = (b − 191) × 10/64` for b ≥ 128, so 0 dB = 191 and +10 dB = 255. The lower parts use coarser steps; see `service/ble_protocol.rs`.
+
+### Channel IDs
+
+| ID | Channel |
+|---|---|
+| 0–3 | Inputs 1–4 |
+| 4 | Input 5/6 |
+| 5 | Input 7/8 |
+| 6 | USB/BT |
+| 10, 11 | MON1, MON2 |
+| 12, 13 | FX1, FX2 |
+| 15 | MAIN (LR) |
+
+### Command types (byte 0)
+
+| Type | Name | Payload |
+|---|---|---|
+| 0x00 | ChannelPan | id u8, pan fix8(1) |
+| 0x01 | ChannelSolo | id, bool |
+| 0x02 | ChannelGain | id, gain fix8(5) |
+| 0x03 | ChannelGEQ | id, band u8, freq u16, q fix8(6), gain fix8(4) |
+| 0x04 | ChannelHPF | id, on bool, freq u16 (Hz) |
+| 0x05 | ChannelLabel | id u8, icon u16, text str |
+| 0x06 | ChannelMaster | id, **dst** (output ID: 15 Main, 10/11 Mon, 12/13 FX), level fix8(3) *(captured: `06 01 CH 0F VV`)* |
+| 0x07 | GetSnapshotList | – |
+| 0x08 | ChannelMute | id, bool |
+| 0x09 | ChannelPEQ | id, band, freq u16, q fix8(6), gain fix8(4) |
+| 0x10 | ChannelPhase | id, bool |
+| 0x11 | FXSetup | id, val1, val2, val3 u8, enable_main/mon1/mon2 bools |
+| 0x12 | SnapshotDelete | slot |
+| 0x13 | ChannelSqueezer (comp) | id, fix8(2) |
+| 0x14 | ChannelLimiter | id, fix8(5) |
+| 0x15 | ChannelPhantomPower | id, bool |
+| 0x16 | GetChannelState | id |
+| 0x17 | InputChannelState | see below |
+| 0x18 | OutputChannelState | see below |
+| 0x19 | SnapshotSave | slot, name str |
+| 0x20 | SnapshotLoad | slot; 0x7F loads the default mix (RESET in the mobile app) |
+| 0x21 | MeterRequest | n u8, channels[15] u8 *(captured: `21 01 08 40 41 42 43 C4 C5 C6 CF …`; unused slots are garbage)* |
+| 0x22 | MeterUpdate | values[15] fix8(3), gain_reduction u16 |
+| 0x23 / 0x24 | Get / ChannelLabels | n u8, labels… |
+| 0x25 / 0x26 | Setting / GetSetting | |
+| 0x27 | SnapshotList | 15 × name str |
+| 0x29 | FactoryReset | |
+| 0x30 | FXChannelState | see below |
+| 0x31 | FXLoadPreset | id, preset u8 |
+| 0x32 | SnapshotRename | slot, name |
+| 0x33 | ChannelConnectionState | id, sub_channel, connected bool |
+| 0x35 / 0x36 / 0x39 | Handshake host / reply / client | 16-byte id, … |
+| 0x37 | GetMixerState | |
+| 0x38 | MixerState | 7 × input state, 3 × output state, 2 × FX state, global settings (multi-fragment) |
+| 0x40 | FXTempo | bpm u16 |
+| 0x41 | OutputChannelSelect | id (the layer selected for hardware faders) |
+| 0x4A | ChannelDelay | id, u32 |
+| 0x4B | SysexMidiDump | – (USB SysEx dump) |
+
+### State records
+
+InputChannelState (`0x17`, also inside `0x38`):
+- `id`
+- bools: muted, hpf_on, phase, phantom, connected_l, connected_r, solo, reserved (one byte, LSB first)
+- gain fix8(5), comp fix8(2), hpf_freq u16, balance fix8(1)
+- peq_gain[4] fix8(4), peq_freq[4] u16, peq_q[4] fix8(6)
+- label{id, icon u16, text}
+
+OutputChannelState (`0x18`):
+- `id`
+- bools: muted, solo
+- vol fix8(3), pan fix8(1), limiter fix8(5)
+- input_channel_gains[7] fix8(3): the send level of each input on this bus
+- geq_gain[9], geq_freq[9] u16, geq_q[9]
+- delay u32
+
+FXChannelState (`0x30`):
+- `id`
+- bools: muted, enable_main, enable_mon1, enable_mon2
+- vol fix8(3), pan fix8(1)
+- val1, val2, val3, preset u8
+- input_channel_gains[7] fix8(3), aux_channel_gains[2] fix8(3)
+
+Note that the per-bus input levels (the fader positions of every layer) are in the output and FX state records, not in the meter stream.
+
+### Meters
+
+MeterRequest channel bytes: low nibble = channel ID; `0x40` = input, mono; `0xC0` = stereo (2 meter values). The app's request `40 41 42 43 C4 C5 C6 CF` yields 12 values in `0x22`:
+
+| Index | Meter |
+|---|---|
+| 0–3 | Inputs 1–4 |
+| 4–5 | Input 5/6 L/R |
+| 6–7 | Input 7/8 L/R |
+| 8–9 | USB/BT L/R |
+| 10–11 | Main L/R |
+
+The values use the level scale (3). Index 191 = 0 dBFS.

@@ -7,7 +7,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  BINARY_NAME: flow-8-midi
+  BINARY_NAME: flow-console
 
 permissions:
   contents: write
@@ -20,16 +20,16 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            artifact: flow-8-midi
-            archive: flow-8-midi-linux-x86_64.tar.gz
+            artifact: flow-console
+            archive: flow-console-linux-x86_64.tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact: flow-8-midi.exe
-            archive: flow-8-midi-windows-x86_64.zip
+            artifact: flow-console.exe
+            archive: flow-console-windows-x86_64.zip
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact: flow-8-midi
-            archive: flow-8-midi-macos-aarch64.tar.gz
+            artifact: flow-console
+            archive: flow-console-macos-aarch64.tar.gz
 
     runs-on: ${{ matrix.os }}
 
@@ -51,7 +51,7 @@ jobs:
           sudo apt-get install -y libasound2-dev pkg-config libxkbcommon-dev libwayland-dev libdbus-1-dev
 
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }} --bin flow-8-midi
+        run: cargo build --release --target ${{ matrix.target }} --bin flow-console
 
       - name: Package (tar.gz)
         if: runner.os != 'Windows'
@@ -82,6 +82,6 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            flow-8-midi-linux-x86_64.tar.gz
-            flow-8-midi-windows-x86_64.zip
-            flow-8-midi-macos-aarch64.tar.gz
+            flow-console-linux-x86_64.tar.gz
+            flow-console-windows-x86_64.zip
+            flow-console-macos-aarch64.tar.gz

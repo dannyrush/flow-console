@@ -1,339 +1,384 @@
+//! Main fader view styled after the FLOW 8 mobile app: one strip per input
+//! (label band, black header with number and pan wedge, grey fader area with
+//! scale and meter) and the selected bus master on the right.
+
+use super::icons::{icon, Icon};
+use super::controls::{fader, pan_wedge, steady_fader, MeterReading};
+use super::style::{self, BOLD, MASTER_WIDTH, PHONES_WIDTH, STRIP_HEADER_AREA, STRIP_HEADER_BAND};
+use super::top_bar::{centered, centered_in, tab_color, tip_box};
+use crate::ble_sync::output_for_bus;
+use crate::extras::Extra;
+use crate::service::ble_protocol::{level_byte_to_cc, level_byte_to_db};
 use crate::model::{
-    channels::{Bus, BusType, Channel, PhantomPowerType},
+    channels::{AudioConnection, Channel},
     flow8::FLOW8Controller,
     message::InterfaceMessage,
+    page::{MixTarget, Page},
 };
-use crate::view::widgets::{
-    h_slider, sync_dot, sync_label, v_slider,
-    format_gain, format_level, format_pan, format_comp, format_lowcut, format_limiter,
-};
+use crate::view::widgets::{format_level, format_pan};
 use iced::{
-    widget::{
-        button, column, container, row, text, tooltip, tooltip::Position,
-        Column, Space,
-    },
-    Center, Element, Fill, Length,
+    widget::{button, column, container, row, text, tooltip, tooltip::Position, Column, Space},
+    Center, Color, Element, Fill, Length,
 };
-
-const FADER_HEIGHT: f32 = 280.0;
-const BUS_FADER_HEIGHT: f32 = 320.0;
 
 pub fn view_mixer(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
-    let channels_row: Vec<Element<InterfaceMessage>> = controller
+    let strips: Vec<Element<_>> = controller
         .channels
         .iter()
-        .map(|c| build_channel_strip(c))
+        .enumerate()
+        .map(|(i, c)| channel_strip(controller, c, i))
         .collect();
 
-    let channels_section = container(
-        iced::widget::Row::with_children(channels_row)
-            .spacing(3)
-            .width(Fill),
-    )
-    .width(Length::FillPortion(7));
-
-    let bus_strips: Vec<Element<InterfaceMessage>> = controller
-        .buses
-        .iter()
-        .filter(|b| b.bus_type != BusType::Fx)
-        .map(|b| build_bus_strip(b))
-        .collect();
-
-    let buses_section = container(
-        iced::widget::Row::with_children(bus_strips)
-            .spacing(3)
-            .width(Fill),
-    )
-    .width(Length::FillPortion(3));
-
-    row![channels_section, Space::new().width(6), buses_section]
-        .width(Fill)
-        .height(Fill)
-        .padding([0, 10])
-        .into()
+    row![
+        iced::widget::Row::with_children(strips).width(Fill).height(Fill),
+        master_column(controller),
+        phones_column(controller),
+    ]
+    .width(Fill)
+    .height(Fill)
+    .into()
 }
 
-const NAME_SLOT_HEIGHT: f32 = 16.0;
-const PHANTOM_SLOT_HEIGHT: f32 = 30.0;
-const H_SLIDER_SLOT_HEIGHT: f32 = 38.0;
+/// Physical type label shown in the light band at the top of each strip.
+pub fn type_label(channel: &Channel) -> &'static str {
+    match channel.audio_connection {
+        AudioConnection::Xlr => "MIC",
+        AudioConnection::ComboXlr => "COMBO",
+        AudioConnection::Line => "LINE",
+        AudioConnection::UsbBt => "",
+    }
+}
 
-fn build_channel_strip(channel: &Channel) -> Element<'_, InterfaceMessage> {
-    let mut col = Column::new()
-        .width(Fill)
-        .align_x(Center)
-        .spacing(6)
-        .padding([10, 6]);
+/// Channel number as printed on the mixer ("1", "5/6", …).
+pub fn number_label(channel: &Channel) -> String {
+    match channel.id {
+        0..=3 => format!("{}", channel.id + 1),
+        4 => "5/6".to_string(),
+        5 => "7/8".to_string(),
+        _ => "USB|BT".to_string(),
+    }
+}
 
-    col = col.push(text(channel.display_label()).size(13));
+pub fn is_usb_bt(channel: &Channel) -> bool {
+    matches!(channel.audio_connection, AudioConnection::UsbBt)
+}
 
-    let name_content: Element<'_, InterfaceMessage> = if !channel.name.is_empty() {
-        text(&channel.name).size(11).into()
+/// Value and synced flag of the fader for the currently selected bus.
+pub fn target_level(channel: &Channel, target: MixTarget) -> (u8, bool) {
+    let s = &channel.sends;
+    match target {
+        MixTarget::Main => (channel.channel_strip.level, channel.channel_strip.level_synced),
+        MixTarget::Mon1 => (s.mon1, s.mon1_synced),
+        MixTarget::Mon2 => (s.mon2, s.mon2_synced),
+        MixTarget::Fx1 => (s.fx1, s.fx1_synced),
+        MixTarget::Fx2 => (s.fx2, s.fx2_synced),
+    }
+}
+
+pub fn target_message(target: MixTarget, ch: u8) -> impl Fn(u8) -> InterfaceMessage {
+    move |v| match target {
+        MixTarget::Main => InterfaceMessage::Level(ch, v),
+        MixTarget::Mon1 => InterfaceMessage::SendMon1(ch, v),
+        MixTarget::Mon2 => InterfaceMessage::SendMon2(ch, v),
+        MixTarget::Fx1 => InterfaceMessage::SendFx1(ch, v),
+        MixTarget::Fx2 => InterfaceMessage::SendFx2(ch, v),
+    }
+}
+
+/// Colours of the pan control while the given bus is selected.
+fn pan_colors(target: MixTarget) -> (Color, Color) {
+    match target {
+        MixTarget::Main => style::PAN_GREY,
+        MixTarget::Mon1 | MixTarget::Mon2 => style::PAN_MON,
+        MixTarget::Fx1 | MixTarget::Fx2 => style::PAN_FX,
+    }
+}
+
+/// Colour of the line on the fader caps for the given bus.
+fn cap_color(target: MixTarget) -> Color {
+    match target {
+        MixTarget::Main => style::BLACK,
+        _ => tab_color(target),
+    }
+}
+
+/// Level text under a fader, from the mixer's exact value when known.
+pub fn level_text(value: u8, exact: Option<u8>) -> String {
+    match exact {
+        Some(b) if value > 0 => format!("{:.1} dB", level_byte_to_db(b)),
+        _ => format_level(value),
+    }
+}
+
+/// The level under a fader, unless switched off in the preferences.
+fn shown_level(controller: &FLOW8Controller, value: u8, exact: Option<u8>) -> String {
+    if controller.extras.prefs.show_decibel {
+        level_text(value, exact)
     } else {
-        Space::new().into()
-    };
-    col = col.push(
-        container(name_content)
-            .height(Length::Fixed(NAME_SLOT_HEIGHT))
-            .align_y(Center),
-    );
-
-    col = add_mute_solo(col, channel);
-
-    col = col.push(build_phantom_slot(channel));
-
-    let strip = &channel.channel_strip;
-    let ch_id = channel.id;
-
-    col = col.push(build_h_slider_slot(
-        channel.has_gain(),
-        "Gain",
-        strip.gain_synced,
-        0..=127,
-        strip.gain,
-        format_gain(strip.gain),
-        move |v| InterfaceMessage::Gain(ch_id, v),
-    ));
-
-    col = col.push(
-        column![
-            sync_label("Level", 12.0, strip.level_synced),
-            v_slider(1..=127, strip.level, FADER_HEIGHT, move |v| {
-                InterfaceMessage::Level(ch_id, v)
-            }, format_level(strip.level)),
-        ]
-        .align_x(Center)
-        .spacing(4),
-    );
-
-    col = col.push(build_h_slider_slot(
-        true,
-        "Bal",
-        strip.balance_synced,
-        0..=127,
-        strip.balance,
-        format_pan(strip.balance),
-        move |v| InterfaceMessage::Balance(ch_id, v),
-    ));
-
-    col = col.push(build_h_slider_slot(
-        channel.has_compressor(),
-        "Comp",
-        strip.compressor_synced,
-        0..=100,
-        strip.compressor,
-        format_comp(strip.compressor),
-        move |v| InterfaceMessage::Compressor(ch_id, v),
-    ));
-
-    col = col.push(build_h_slider_slot(
-        channel.has_low_cut(),
-        "Low Cut",
-        strip.low_cut_synced,
-        0..=127,
-        strip.low_cut,
-        format_lowcut(strip.low_cut),
-        move |v| InterfaceMessage::LowCut(ch_id, v),
-    ));
-
-    container(col)
-        .style(container::rounded_box)
-        .width(Fill)
-        .padding(2)
-        .into()
+        String::new()
+    }
 }
 
-fn build_h_slider_slot<'a, F>(
-    enabled: bool,
-    label: &'a str,
-    is_synced: bool,
-    range: std::ops::RangeInclusive<u8>,
-    value: u8,
-    tip: String,
-    on_change: F,
-) -> Element<'a, InterfaceMessage>
-where
-    F: Fn(u8) -> InterfaceMessage + 'a,
-{
-    let content: Element<'a, InterfaceMessage> = if enabled {
-        column![
-            sync_label(label, 12.0, is_synced),
-            h_slider(range, value, on_change, tip),
-        ]
-        .align_x(Center)
-        .spacing(2)
-        .width(Fill)
-        .padding([0, 6])
-        .into()
+fn unsynced_dot<'a>(synced: bool) -> Element<'a, InterfaceMessage> {
+    if synced {
+        Space::new().width(8).into()
     } else {
-        Space::new().into()
-    };
-    container(content)
-        .height(Length::Fixed(H_SLIDER_SLOT_HEIGHT))
-        .width(Fill)
-        .align_y(Center)
-        .into()
-}
-
-fn build_phantom_slot(channel: &Channel) -> Element<'_, InterfaceMessage> {
-    let content: Element<'_, InterfaceMessage> = if let PhantomPowerType::Set48v =
-        channel.phantom_pwr.phantom_power_type
-    {
-        let awaiting_confirm = channel
-            .phantom_last_click
-            .map(|t| t.elapsed().as_millis() < 500)
-            .unwrap_or(false);
-
-        let base = button(if awaiting_confirm {
-            text("\u{26A0} 48V \u{26A0}").size(11)
-        } else if channel.phantom_pwr.is_on {
-            text("48V ON").size(11)
-        } else {
-            text("48V").size(11)
-        })
-        .on_press(InterfaceMessage::PhantomPower(channel.id))
-        .padding([3, 10]);
-
-        let btn = if awaiting_confirm {
-            base.style(button::primary)
-        } else if channel.phantom_pwr.is_on {
-            base.style(button::danger)
-        } else {
-            base.style(button::secondary)
-        };
-
-        let tip_text = if awaiting_confirm {
-            "\u{26A0} CLICK AGAIN to confirm!\nPhantom Power can damage unbalanced microphones."
-        } else {
-            "\u{26A0} Double-click to toggle Phantom Power (+48V)\nWARNING: May damage unbalanced mics!"
-        };
-
-        let tip = tooltip(
-            btn,
-            container(text(tip_text).size(12))
-                .padding(8)
-                .style(container::rounded_box),
-            Position::FollowCursor,
+        tooltip(
+            text("\u{25CF}").size(10).color(style::UNSYNCED),
+            tip_box("Not synced with the mixer yet".to_string()),
+            Position::Top,
         )
-        .gap(5);
-
-        row![sync_dot(channel.phantom_synced), tip]
-            .align_y(Center)
-            .spacing(2)
-            .into()
-    } else {
-        button(text(" ").size(11))
-            .padding([3, 10])
-            .style(button::text)
-            .into()
-    };
-    container(content)
-        .height(Length::Fixed(PHANTOM_SLOT_HEIGHT))
-        .align_y(Center)
         .into()
+    }
 }
 
-fn add_mute_solo<'a>(
-    column: Column<'a, InterfaceMessage>,
+fn channel_strip<'a>(
+    controller: &'a FLOW8Controller,
     channel: &'a Channel,
-) -> Column<'a, InterfaceMessage> {
-    let mute_btn = {
-        let btn = button(text("M").size(12))
-            .on_press(InterfaceMessage::Mute(channel.id, channel.is_muted))
-            .padding([4, 10]);
-        if channel.is_muted {
-            btn.style(button::danger)
-        } else {
-            btn.style(button::secondary)
-        }
-    };
+    index: usize,
+) -> Element<'a, InterfaceMessage> {
+    let usb = is_usb_bt(channel);
+    let target = controller.mix_target;
+    let ch = channel.id;
 
-    let solo_btn = {
-        let btn = button(text("S").size(12))
-            .on_press(InterfaceMessage::Solo(channel.id, channel.is_soloed))
-            .padding([4, 10]);
-        if channel.is_soloed {
-            btn.style(button::success)
-        } else {
-            btn.style(button::secondary)
-        }
-    };
-
-    column.push(
-        row![
-            sync_dot(channel.mute_synced),
-            mute_btn,
-            sync_dot(channel.solo_synced),
-            solo_btn,
-        ]
-        .align_y(Center)
-        .spacing(2),
-    )
-}
-
-fn build_bus_strip(bus: &Bus) -> Element<'_, InterfaceMessage> {
-    let mut col = Column::new()
+    // ── Label band ──
+    let band_bg = if usb { style::USB_BT_BLUE } else { style::LABEL_BAND };
+    let band_fg = if usb { style::WHITE } else { style::STRIP_TEXT };
+    let band = container(centered_in(type_label(channel), 13.0, band_fg))
         .width(Fill)
-        .align_x(Center)
-        .spacing(6)
-        .padding([10, 6]);
+        .height(Length::Fixed(STRIP_HEADER_BAND))
+        .center_x(Fill)
+        .center_y(Length::Fixed(STRIP_HEADER_BAND))
+        .style(style::bg(band_bg));
 
-    let bus_idx = bus.index;
-    let bus_id = bus.id;
-
-    col = col.push(text(bus.label()).size(14));
-
-    col = col.push(
-        column![
-            sync_label("Level", 12.0, bus.bus_strip.level_synced),
-            v_slider(1..=127, bus.bus_strip.level, BUS_FADER_HEIGHT, move |v| {
-                InterfaceMessage::BusLevel(bus_idx, bus_id, v)
-            }, format_level(bus.bus_strip.level)),
-        ]
-        .align_x(Center)
-        .spacing(4),
-    );
-
-    let has_bal = bus.has_balance();
-    let bal_content: Element<'_, InterfaceMessage> = if has_bal {
-        column![
-            sync_label("Bal", 12.0, bus.bus_strip.balance_synced),
-            h_slider(0..=127, bus.bus_strip.balance, move |v| {
-                InterfaceMessage::BusBalance(bus_idx, bus_id, v)
-            }, format_pan(bus.bus_strip.balance)),
-        ]
-        .align_x(Center)
-        .spacing(2)
-        .width(Fill)
-        .padding([0, 6])
-        .into()
+    // ── Black header: number (opens the channel view), name, pan wedge ──
+    let header_bg = if usb { style::USB_BT_BLUE_DARK } else { style::BLACK };
+    let face: Element<_> = if usb {
+        container(icon(Icon::UsbBluetooth, 76.0, 24.0, style::WHITE)).center(Fill).into()
     } else {
-        Space::new().into()
+        centered_in(number_label(channel), 28.0, tab_color(target))
     };
-    col = col.push(
-        container(bal_content)
-            .height(Length::Fixed(H_SLIDER_SLOT_HEIGHT))
-            .width(Fill)
-            .align_y(Center),
-    );
+    let number = button(face)
+        .on_press(InterfaceMessage::NavigateTo(Page::Channel(ch)))
+        .width(Fill)
+        .height(34)
+        .padding(0)
+        .style(style::ghost(header_bg, style::WHITE));
+    let number = tooltip(number, tip_box("Open channel (gain, EQ, comp…)".to_string()), Position::Bottom);
 
-    if bus.has_limiter() {
-        col = col.push(
-            column![
-                sync_label("Limiter", 12.0, bus.bus_strip.limiter_synced),
-                h_slider(0..=127, bus.bus_strip.limiter, move |v| {
-                    InterfaceMessage::BusLimiter(bus_idx, bus_id, v)
-                }, format_limiter(bus.bus_strip.limiter)),
-            ]
-            .align_x(Center)
-            .spacing(2)
-            .width(Fill)
-            .padding([0, 6]),
+    let mut info = row![].spacing(4).align_y(Center).height(16);
+    if channel.phantom_pwr.is_on {
+        info = info.push(
+            container(text("48V").size(10).font(BOLD).color(style::WHITE))
+                .padding([0, 4])
+                .style(style::bg(style::PHANTOM_RED)),
         );
     }
+    if !channel.name.is_empty() {
+        info = info.push(text(&channel.name).size(12).color(style::DIM_TEXT));
+    }
 
-    container(col)
-        .style(container::rounded_box)
+    let strip = &channel.channel_strip;
+    let pan = tooltip(
+        pan_wedge(
+            strip.balance,
+            move |v| InterfaceMessage::Balance(ch, v),
+            Color::TRANSPARENT,
+            if usb { style::PAN_GREY } else { pan_colors(target) },
+            24.0,
+        ),
+        tip_box(if target == MixTarget::Main {
+            format!("Pan {}", format_pan(strip.balance))
+        } else {
+            format!("Channel pan {} (same on every tab)", format_pan(strip.balance))
+        }),
+        Position::Bottom,
+    );
+    if !strip.balance_synced {
+        info = info.push(unsynced_dot(false));
+    }
+    if !controller.extras.input_active(index) {
+        info = info.push(text("INACTIVE").size(11).font(BOLD).color(style::UNSYNCED));
+    }
+
+    let header = container(column![number, pan, container(info).center_x(Fill)].spacing(3).align_x(Center))
         .width(Fill)
-        .padding(2)
-        .into()
+        .height(Length::Fixed(STRIP_HEADER_AREA))
+        .padding([4, 4])
+        .style(style::bg(header_bg));
+
+    // ── Fader area ──
+    let (value, synced) = target_level(channel, target);
+    let exact = controller.exact_level(ch, output_for_bus(target.bus_index()), value);
+    let meter = controller.meters.channels.get(index).copied().flatten();
+    let cap_line = if usb { style::USB_BT_LINE } else { cap_color(target) };
+    let fader_bg = if usb {
+        style::USB_BT_BLUE
+    } else if index % 2 == 0 {
+        style::STRIP_LIGHT
+    } else {
+        style::STRIP_DARK
+    };
+    let text_color = if usb { style::WHITE } else { style::STRIP_TEXT };
+
+    let fader_area = container(
+        column![
+            container(fader(value, exact, target_message(target, ch), cap_line, style::WHITE, text_color, vec![meter]))
+                .height(Fill)
+                .padding([12, 7]),
+            row![unsynced_dot(synced && channel.mute_synced && channel.solo_synced), text(shown_level(controller, value, exact)).size(12).font(BOLD).color(text_color)]
+                .spacing(2)
+                .align_y(Center),
+        ]
+        .push(controller.extras.prefs.show_mute.then(|| mute_solo(channel)))
+        .align_x(Center)
+        .spacing(6)
+        .padding(iced::Padding { bottom: 8.0, ..iced::Padding::ZERO }),
+    )
+    .width(Fill)
+    .height(Fill)
+    .style(style::bg(fader_bg));
+
+    column![band, header, fader_area].width(Fill).height(Fill).into()
+}
+
+/// Two buttons of the same size, filling the strip.
+fn mute_solo(channel: &Channel) -> Element<'_, InterfaceMessage> {
+    let off = Color::from_rgb8(0x55, 0x55, 0x55);
+    let toggle = |label, message, on: bool, color, text_color| {
+        button(centered(label, 11.0))
+            .on_press(message)
+            .width(Length::FillPortion(1))
+            .height(24)
+            .padding(0)
+            .style(if on { style::solid(color, text_color) } else { style::solid(off, style::WHITE) })
+    };
+    row![
+        toggle("MUTE", InterfaceMessage::Mute(channel.id, channel.is_muted), channel.is_muted, style::MUTE_RED, style::WHITE),
+        toggle("SOLO", InterfaceMessage::Solo(channel.id, channel.is_soloed), channel.is_soloed, style::SOLO_YELLOW, style::BLACK),
+    ]
+    .spacing(5)
+    .padding([0, 7])
+    .width(Fill)
+    .into()
+}
+
+/// The selected bus output on the right side (shared with the stage view).
+/// The PHONES knob of the mixer, at the right edge with every output.
+pub fn phones_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
+    let known = controller.extras.phones;
+    let shown = known.map_or_else(|| "\u{2013}".to_string(), |b| level_text(level_byte_to_cc(b), Some(b)));
+    let top = container(icon(Icon::Phones, 54.0, 54.0, style::WHITE))
+        .center_x(Fill)
+        .center_y(Length::Fixed(STRIP_HEADER_BAND + STRIP_HEADER_AREA))
+        .style(style::bg(style::MASTER_HEADER_BG));
+    let body = column![
+        container(steady_fader(known.unwrap_or(0), |v| InterfaceMessage::Extra(Extra::Phones(v))))
+            .height(Fill)
+            .padding(iced::Padding { top: 12.0, bottom: 12.0, left: 6.0, right: 4.0 }),
+        text(shown).size(12).font(BOLD).color(style::WHITE),
+        // As high as the button below the fader next to it.
+        Space::new().height(24),
+    ]
+    .align_x(Center)
+    .spacing(6)
+    .padding(iced::Padding { bottom: 8.0, ..iced::Padding::ZERO });
+    row![
+        container(Space::new().width(2).height(Fill)).style(style::bg(style::APP_BG)),
+        column![top, container(body).width(Fill).height(Fill).style(style::bg(style::MASTER_BG))].width(Fill),
+    ]
+    .width(Length::Fixed(PHONES_WIDTH))
+    .height(Fill)
+    .into()
+}
+
+pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
+    let target = controller.mix_target;
+    let bus = &controller.buses[target.bus_index() as usize];
+    let (bus_idx, bus_id) = (bus.index, bus.id);
+    let output = output_for_bus(target.bus_index());
+    let exact = controller.exact_level(output, output, bus.bus_strip.level);
+
+    let detail = InterfaceMessage::NavigateTo(Page::Bus(bus_idx));
+    let logo = |kind, height: f32, background, color| {
+        button(container(icon(kind, height * 1.7, height, color)).center(Fill))
+            .on_press(InterfaceMessage::NavigateTo(Page::Bus(bus_idx)))
+            .width(Fill)
+            .height(Fill)
+            .padding(0)
+            .style(style::square(background, color))
+    };
+    let top: Element<_> = match target {
+        MixTarget::Main => container(tooltip(
+            pan_wedge(
+                bus.bus_strip.balance,
+                move |v| InterfaceMessage::BusBalance(bus_idx, bus_id, v),
+                Color::TRANSPARENT,
+                style::PAN_MASTER,
+                36.0,
+            ),
+            tip_box(format!("Balance {}", format_pan(bus.bus_strip.balance))),
+            Position::Bottom,
+        ))
+        .padding([0, 12])
+        .center_y(Fill)
+        .into(),
+        MixTarget::Mon1 | MixTarget::Mon2 => logo(Icon::Speaker, 72.0, style::MON_GREEN_DARK, style::MON_GREEN).into(),
+        MixTarget::Fx1 | MixTarget::Fx2 => logo(Icon::Fx, 52.0, style::FX_PURPLE_DARK, style::FX_PURPLE).into(),
+    };
+    let top = container(top)
+        .width(Fill)
+        .height(Length::Fixed(STRIP_HEADER_BAND + STRIP_HEADER_AREA))
+        .style(style::bg(style::MASTER_HEADER_BG));
+
+    let meters: Vec<Option<MeterReading>> = if target == MixTarget::Main {
+        controller.meters.main.to_vec()
+    } else {
+        vec![None]
+    };
+
+    let detail_btn = button(centered(
+        if matches!(target, MixTarget::Fx1 | MixTarget::Fx2) { "FX SETTINGS" } else { "EQ / LIMITER" },
+        11.0,
+    ))
+    .on_press(detail)
+    .width(Fill)
+    .height(24)
+    .padding(0)
+    .style(style::solid(style::MENU_ITEM, style::WHITE));
+
+    let body = Column::new()
+        .push(
+            container(fader(
+                bus.bus_strip.level,
+                exact,
+                move |v| InterfaceMessage::BusLevel(bus_idx, bus_id, v),
+                cap_color(target),
+                style::WHITE,
+                style::WHITE,
+                meters,
+            ))
+            .height(Fill)
+            .padding([12, 12]),
+        )
+        .push(
+            row![
+                unsynced_dot(bus.bus_strip.level_synced && (!bus.has_balance() || bus.bus_strip.balance_synced)),
+                text(shown_level(controller, bus.bus_strip.level, exact)).size(12).font(BOLD).color(style::WHITE)
+            ]
+            .spacing(2)
+            .align_y(Center),
+        )
+        .push(container(detail_btn).padding([0, 12]))
+        .align_x(Center)
+        .spacing(6)
+        .padding(iced::Padding { bottom: 8.0, ..iced::Padding::ZERO });
+
+    column![
+        top,
+        container(body).width(Fill).height(Fill).style(style::bg(style::MASTER_BG))
+    ]
+    .width(Length::Fixed(MASTER_WIDTH))
+    .height(Fill)
+    .into()
 }
