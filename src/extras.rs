@@ -15,6 +15,7 @@ use crate::model::page::Page;
 use crate::model::prefs::{data_dir, Prefs, StageLayout, STAGE_GRID};
 use crate::service::ble::BleStatus;
 use crate::service::ble_protocol::{self as proto, tag, ChannelSlot, FxState, GlobalState, MixerState};
+use crate::updates::Updates;
 use crate::{log, log_warn};
 
 /// Time to confirm an action that cannot be undone with a second click.
@@ -37,6 +38,7 @@ pub enum Pref {
     LayerLink,
     CloseToTray,
     Autostart,
+    Updates,
 }
 
 /// Actions that need a second click.
@@ -95,6 +97,8 @@ pub enum Extra {
     StageMove(usize, [f32; 2]),
     StageGrid,
     StageDone,
+    UpdateCheck,
+    UpdateLater,
 }
 
 /// What to do with the next full state from the mixer.
@@ -108,6 +112,7 @@ pub struct Extras {
     pub prefs: Prefs,
     /// The program starts together with Windows, which is where this is kept.
     pub autostart: bool,
+    pub updates: Updates,
     pub global: GlobalState,
     /// The mixer has reported its state since the connection was made.
     pub known: bool,
@@ -146,6 +151,7 @@ impl Default for Extras {
     fn default() -> Self {
         Self {
             autostart: false,
+            updates: Updates::default(),
             prefs: Prefs::default(),
             global: GlobalState::default(),
             known: false,
@@ -359,6 +365,12 @@ fn typed_name(text: String) -> String {
 pub fn update(c: &mut FLOW8Controller, message: Extra) {
     match message {
         Extra::Toggle(which) => toggle(c, which),
+        Extra::UpdateCheck => {
+            if !c.demo_mode {
+                c.extras.updates.check();
+            }
+        }
+        Extra::UpdateLater => c.extras.updates.later(),
         Extra::Setting(tag, value) => set(c, tag, value),
         Extra::OutputLevel(tag, value) => {
             if can_edit(c) && c.extras.confirm(Confirm::OutputLevel(tag)) {
@@ -553,6 +565,7 @@ fn toggle(c: &mut FLOW8Controller, which: Pref) {
         Pref::AlwaysOn => &mut p.always_on,
         Pref::LayerLink => &mut p.layer_link,
         Pref::CloseToTray => &mut p.close_to_tray,
+        Pref::Updates => &mut p.look_for_updates,
         Pref::Autostart => return,
     };
     *value = !*value;
@@ -780,6 +793,10 @@ pub fn tap_tempo(c: &mut FLOW8Controller) {
 
 /// Work that waits for time to pass.
 pub fn tick(c: &mut FLOW8Controller) {
+    if !c.demo_mode {
+        let automatic = c.extras.prefs.look_for_updates;
+        c.extras.updates.tick(automatic);
+    }
     for slot in 0..2 {
         if c.extras.fx_refresh_at[slot].is_some_and(|t| t <= Instant::now()) {
             c.extras.fx_refresh_at[slot] = None;

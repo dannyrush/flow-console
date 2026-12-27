@@ -29,7 +29,7 @@ pub fn match_midi_command(
         | InterfaceMessage::Disconnect
         | InterfaceMessage::Extra(_)
         | InterfaceMessage::OpenManual
-        | InterfaceMessage::OpenRepository
+        | InterfaceMessage::OpenRepository | InterfaceMessage::OpenDownload
         | InterfaceMessage::OpenOriginal
         | InterfaceMessage::CopyDebugLog
         | InterfaceMessage::SaveDebugLog

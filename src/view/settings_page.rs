@@ -1,6 +1,7 @@
 use super::form::{action, choice, input_style, labelled, offline_hint, section};
 use crate::extras::{can_edit, Confirm, Extra, Pref};
 use crate::logger;
+use crate::updates::{show, State};
 use super::style;
 use crate::service::{ble::BleStatus, ble_protocol::tag};
 use crate::model::{
@@ -18,7 +19,7 @@ pub fn view_settings(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
     let content = column![
         mixer_section(controller),
         program_section(controller),
-        about_section(),
+        about_section(controller),
         log_section(controller),
     ]
     .spacing(16)
@@ -83,6 +84,7 @@ fn program_section(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage
         switch("Full parametric EQ", Pref::Parametric, p.full_parametric, "OFF", "ON"),
         switch("Turning knobs", Pref::CircularKnobs, p.circular_knobs, "UP / DOWN", "CIRCULAR"),
         switch("Closing the window", Pref::CloseToTray, p.close_to_tray, "EXITS", "HIDES TO TRAY"),
+        switch("Look for new versions", Pref::Updates, p.look_for_updates, "OFF", "ONCE A DAY"),
         switch("Keep the screen on", Pref::AlwaysOn, p.always_on, "OFF", "ON"),
     ];
     if cfg!(windows) {
@@ -96,13 +98,31 @@ fn link<'a>(label: &'a str, message: InterfaceMessage) -> Element<'a, InterfaceM
     button(text(label).size(14).color(style::USB_BT_LINE)).on_press(message).padding(0).style(button::text).into()
 }
 
-fn about_section() -> Element<'static, InterfaceMessage> {
+fn version_row(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
+    let own = env!("CARGO_PKG_VERSION");
+    let state = controller.extras.updates.state;
+    let news = match state {
+        State::NotAsked => own.to_string(),
+        State::Asking => format!("{own}  ·  looking for a newer one…"),
+        State::UpToDate => format!("{own}  ·  up to date"),
+        State::Newer(v) => format!("{own}  ·  {} is available", show(v)),
+        State::Failed => format!("{own}  ·  could not ask GitHub"),
+    };
+    let button = if matches!(state, State::Newer(_)) {
+        action("DOWNLOAD", Some(InterfaceMessage::OpenDownload), false, 110.0)
+    } else {
+        action("CHECK NOW", (state != State::Asking).then_some(InterfaceMessage::Extra(Extra::UpdateCheck)), false, 110.0)
+    };
+    row![button, text(news).size(14).color(style::OFF_WHITE)].spacing(12).align_y(Center).into()
+}
+
+fn about_section(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
     let plain = |s: &'static str| text(s).size(14).color(style::OFF_WHITE);
     section(
         "ABOUT",
         vec![
             plain("An unofficial desktop controller for the Behringer FLOW 8 mixer.").into(),
-            labelled("Version", plain(env!("CARGO_PKG_VERSION"))),
+            labelled("Version", version_row(controller)),
             labelled("Author of this version", plain("Damian Zbroiński (dannyrush)")),
             labelled("Source code", link(env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://"), InterfaceMessage::OpenRepository)),
             labelled("Original author", plain("Abel Rocha Espinosa")),

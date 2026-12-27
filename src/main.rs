@@ -7,6 +7,7 @@ mod extras;
 mod model;
 pub mod service;
 mod tray;
+mod updates;
 mod view;
 
 use view::{
@@ -160,6 +161,10 @@ fn demo_variant(controller: &mut FLOW8Controller) {
         let message = match variant {
             "edit" => Extra::StageEdit,
             "parametric" => Extra::Toggle(Pref::Parametric),
+            "update" => {
+                controller.extras.updates.pretend();
+                continue;
+            }
             "library" => Extra::ShowLibrary(true),
             "snapshot" => Extra::SnapshotPick(0),
             "nomute" => Extra::Toggle(Pref::ShowMute),
@@ -439,6 +444,7 @@ fn view(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
         Page::Snapshots => view_setup(controller, view_snapshots(controller)),
     };
 
+    let content = column![].push(controller.extras.updates.news().map(view::top_bar::update_bar)).push(content);
     iced::widget::container(content)
         .width(Fill)
         .height(Fill)
@@ -733,6 +739,7 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
         InterfaceMessage::OpenRepository => {
             open_url(env!("CARGO_PKG_REPOSITORY"));
         }
+        InterfaceMessage::OpenDownload => open_url(updates::PAGE),
         InterfaceMessage::OpenOriginal => {
             open_url("https://github.com/abelroes/flow-8-midi");
         }

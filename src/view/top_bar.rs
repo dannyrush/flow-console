@@ -5,6 +5,7 @@ use crate::model::{
     message::InterfaceMessage,
     page::{MixTarget, Page},
 };
+use crate::extras::Extra;
 use crate::service::ble::BleStatus;
 use iced::{
     widget::{button, column, container, row, text, tooltip, tooltip::Position, Space},
@@ -94,6 +95,27 @@ pub fn view_top_bar(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
         .height(Length::Fixed(TOP_BAR_HEIGHT)),
         container(Space::new().height(TOP_BAR_GAP)).width(Fill).style(style::bg(style::APP_BG)),
     ]
+    .into()
+}
+
+/// Tells about a newer version, above everything else.
+pub fn update_bar<'a>(version: [u32; 3]) -> Element<'a, InterfaceMessage> {
+    let item = |label, message, background, color| {
+        button(centered(label, 12.0)).on_press(message).width(110).height(24).padding(0).style(style::solid(background, color))
+    };
+    let news = format!("FLOW Console {} is available", crate::updates::show(version));
+    container(
+        row![
+            text(news).size(14).font(BOLD).color(style::BLACK).width(Fill),
+            item("DOWNLOAD", InterfaceMessage::OpenDownload, style::BLACK, style::WHITE),
+            item("LATER", InterfaceMessage::Extra(Extra::UpdateLater), style::MENU_ITEM, style::WHITE),
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+    .padding([5, 14])
+    .width(Fill)
+    .style(style::bg(style::ACCENT_YELLOW))
     .into()
 }
 

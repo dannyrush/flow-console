@@ -74,6 +74,8 @@ To make closing the window quit the program, set **Closing the window** to **EXI
 
 **Start with Windows** in PREFERENCES starts the program after you sign in, with only the icon next to the clock. It connects to the mixer by itself.
 
+**New versions:** once a day the program asks GitHub whether a newer release exists and shows a yellow bar with **DOWNLOAD** and **LATER**. It only opens the download page, it installs nothing by itself, and it sends nothing about you or your mixer. To stop it, set **Look for new versions** to **OFF** in PREFERENCES.
+
 Only one copy runs at a time. Starting the program again shows the window that is already open.
 
 ## 8. Troubleshooting

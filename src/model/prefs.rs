@@ -30,6 +30,8 @@ pub struct Prefs {
     pub library_by_name: bool,
     /// Closing the window keeps the program running next to the clock.
     pub close_to_tray: bool,
+    /// Ask GitHub once a day whether a newer version exists.
+    pub look_for_updates: bool,
     /// A mixer has been connected before, so pairing needs no explaining.
     pub connected_before: bool,
     pub stage_layout: StageLayout,
@@ -49,6 +51,7 @@ impl Default for Prefs {
             layer_link: false,
             library_by_name: false,
             close_to_tray: true,
+            look_for_updates: true,
             connected_before: false,
             stage_layout: STAGE_GRID,
             file: None,

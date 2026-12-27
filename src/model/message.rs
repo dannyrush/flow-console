@@ -52,6 +52,8 @@ pub enum InterfaceMessage {
 
     OpenManual,
     OpenRepository,
+    /// The page of the latest release.
+    OpenDownload,
     OpenOriginal,
     CopyDebugLog,
     SaveDebugLog,
