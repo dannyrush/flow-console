@@ -980,6 +980,6 @@ MeterRequest channel bytes: low nibble = channel ID; `0x40` = input, mono; `0xC0
 | 8–9 | USB/BT L/R |
 | 10–11 | Main L/R |
 
-This program adds `4A 4B` (MON1 and MON2, mono), which the app does not ask for. The mixer answers with values 12 and 13; confirmed on a FLOW 8 with music on the monitors.
+The app shows the meter of the output whose layer is open. This program asks for `4A 4B` (MON1 and MON2, mono) at the same time, and for `4C` or `4D` (the effect whose layer was opened last): values 12, 13 and 14. That fills all 15. Confirmed on a FLOW 8 for MON1, MON2 and FX1. Values that were not asked for are filled with 191 (0 dB). The stream can pause for more than 3 s while many faders move.
 
 The values use the level scale (3). Index 191 = 0 dBFS.

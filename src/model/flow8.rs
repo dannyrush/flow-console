@@ -22,6 +22,8 @@ pub struct Meters {
     pub main: [Option<MeterReading>; 2],
     /// MON1 and MON2.
     pub monitors: [Option<MeterReading>; 2],
+    /// FX1 and FX2; only the one in `meter_effect` moves.
+    pub effects: [Option<MeterReading>; 2],
 }
 
 pub struct FLOW8Controller {
@@ -55,6 +57,8 @@ pub struct FLOW8Controller {
     pub level_bytes: std::collections::HashMap<(u8, u8), u8>,
     /// Last raw meter values from the mixer; `meters` glides towards them.
     pub meter_input: Option<[u8; 15]>,
+    /// The effect whose meter the mixer reports (0 or 1); there is room for one.
+    pub meter_effect: usize,
     pub meter_last_frame: Option<std::time::Instant>,
     /// When RESET was clicked once and waits for the confirming click.
     pub reset_armed_at: Option<std::time::Instant>,
@@ -171,6 +175,7 @@ impl FLOW8Controller {
             meters: Meters::default(),
             level_bytes: Default::default(),
             meter_input: None,
+            meter_effect: 0,
             meter_last_frame: None,
             extras: Default::default(),
             tray: None,

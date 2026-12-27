@@ -29,7 +29,7 @@ The tabs at the top choose the layer that the channel faders control: **MAIN**, 
 
 * Drag a fader to move it. The mouse wheel moves it in small steps.
 * Click the name of a channel or bus to open its page.
-* The meters show the signal of the inputs, MAIN, MON1 and MON2. They follow the mixer with a short delay, because the mixer only reports levels a few times per second.
+* The meters show the signal of the inputs, MAIN, MON1, MON2, FX1 and FX2. They follow the mixer with a short delay, because the mixer only reports levels a few times per second.
 * An orange dot marks a value the mixer has not reported yet.
 * The **PHONES** fader and the knob on the mixer set the same level. The knob counts from the last value set, so the two can end up in different positions.
 

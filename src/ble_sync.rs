@@ -233,9 +233,30 @@ pub fn drain_events(controller: &mut FLOW8Controller, apply: &mut dyn FnMut(&mut
     if controller.ble_status != BleStatus::Connected && !controller.demo_mode {
         controller.meters = Default::default();
         controller.meter_input = None;
+        controller.meter_effect = 0;
         controller.extras.disconnected();
     }
+    choose_effect_meter(controller);
     animate_meters(controller);
+}
+
+/// Asks for the meter of the effect whose layer is open.
+fn choose_effect_meter(controller: &mut FLOW8Controller) {
+    let effect = match controller.mix_target {
+        MixTarget::Fx1 => 0,
+        MixTarget::Fx2 => 1,
+        _ => return,
+    };
+    if effect != controller.meter_effect
+        && controller.ble_status == BleStatus::Connected
+        && send_packet(controller, proto::meter_request(Some(proto::OUT_FX1 + effect as u8)))
+    {
+        controller.meter_effect = effect;
+        controller.meters.effects = Default::default();
+        if let Some(v) = &mut controller.meter_input {
+            v[14] = 0;
+        }
+    }
 }
 
 fn input_ok(id: u8) -> bool {
@@ -577,7 +598,7 @@ fn glide(previous: Option<MeterReading>, byte: u8, dt: f32) -> Option<MeterReadi
 
 /// Moves the bars towards the last reported values. These follow
 /// `proto::METER_REQUEST_CHANNELS`: inputs 1–4, then L/R pairs for 5/6, 7/8,
-/// USB/BT and Main, MON1 and MON2.
+/// USB/BT and Main, MON1, MON2 and one effect.
 fn animate_meters(controller: &mut FLOW8Controller) {
     let now = Instant::now();
     let dt = controller
@@ -596,6 +617,8 @@ fn animate_meters(controller: &mut FLOW8Controller) {
     m.main[1] = glide(m.main[1], v[11], dt);
     m.monitors[0] = glide(m.monitors[0], v[12], dt);
     m.monitors[1] = glide(m.monitors[1], v[13], dt);
+    let effect = &mut m.effects[controller.meter_effect];
+    *effect = glide(*effect, v[14], dt);
 }
 
 /// Disconnects a live session, if any.

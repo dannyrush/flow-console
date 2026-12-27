@@ -335,7 +335,8 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
         MixTarget::Main => controller.meters.main.to_vec(),
         MixTarget::Mon1 => vec![controller.meters.monitors[0]],
         MixTarget::Mon2 => vec![controller.meters.monitors[1]],
-        MixTarget::Fx1 | MixTarget::Fx2 => vec![None],
+        MixTarget::Fx1 => vec![controller.meters.effects[0]],
+        MixTarget::Fx2 => vec![controller.meters.effects[1]],
     };
 
     let detail_btn = button(centered(

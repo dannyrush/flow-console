@@ -78,10 +78,10 @@ pub const OUT_FX1: u8 = 12;
 pub const OUT_FX2: u8 = 13;
 pub const OUT_MAIN: u8 = 15;
 
-/// Meter request used by the official app: inputs 1–4 mono, 5/6, 7/8,
+/// The meters that are always needed: inputs 1–4 mono, 5/6, 7/8,
 /// USB/BT and Main stereo → 12 meter values.
 pub const METER_REQUEST_CHANNELS: [u8; 8] = [0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF];
-/// Added by this program, mono: MON1 and MON2 → values 12 and 13.
+/// Mono: MON1 and MON2 → values 12 and 13. The last value, 14, is one effect.
 pub const METER_REQUEST_MONITORS: [u8; 2] = [0x40 | OUT_MON1, 0x40 | OUT_MON2];
 
 // --- Framing ------------------------------------------------------------------
@@ -474,10 +474,13 @@ pub fn fx_setup(fx: &FxState) -> Vec<u8> {
     frame(CMD_FX_SETUP, &[fx.id, fx.val1, fx.val2, fx.val3, routes])
 }
 
-pub fn meter_request(monitors: bool) -> Vec<u8> {
+/// Asks for the meters of the inputs and Main, and with `effect` (OUT_FX1 or
+/// OUT_FX2) also for the monitors and that effect. That fills all 15 values.
+pub fn meter_request(effect: Option<u8>) -> Vec<u8> {
     let mut channels = METER_REQUEST_CHANNELS.to_vec();
-    if monitors {
+    if let Some(id) = effect {
         channels.extend_from_slice(&METER_REQUEST_MONITORS);
+        channels.push(0x40 | id);
     }
     let mut payload = vec![channels.len() as u8];
     payload.extend_from_slice(&channels);
@@ -986,10 +989,10 @@ pub(crate) mod tests {
     fn frames_match_captures() {
         assert_eq!(frame(0x06, &[0x01, 0x0F, 0xFF]), vec![0x06, 0x01, 0x01, 0x0F, 0xFF, 0x16]);
         assert_eq!(get_mixer_state(), vec![0x37, 0x01, 0x38]);
-        assert_eq!(&meter_request(false)[..11], &[0x21, 0x01, 0x08, 0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF]);
-        let with_monitors = meter_request(true);
-        assert_eq!(&with_monitors[..13], &[0x21, 0x01, 0x0A, 0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF, 0x4A, 0x4B]);
-        assert_eq!(with_monitors.len(), meter_request(false).len());
+        assert_eq!(&meter_request(None)[..11], &[0x21, 0x01, 0x08, 0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF]);
+        let full = meter_request(Some(OUT_FX2));
+        assert_eq!(&full[..14], &[0x21, 0x01, 0x0B, 0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF, 0x4A, 0x4B, 0x4D]);
+        assert_eq!(full.len(), meter_request(None).len());
     }
 
     #[test]

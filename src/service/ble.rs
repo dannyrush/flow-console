@@ -614,14 +614,17 @@ async fn live_loop(
         proto::get_setting(proto::tag::DEVICE_NAME),
         proto::get_setting(proto::tag::CHANNEL_STATES),
         proto::get_setting(proto::tag::LAYER_LINK),
-        proto::meter_request(true),
+        proto::meter_request(Some(proto::OUT_FX1)),
     ] {
         let _ = tx.send(SessionCommand::Send(packet));
     }
 
     let mut reassembler = proto::Reassembler::default();
     let mut last_meter = tokio::time::Instant::now();
-    let mut monitor_meters = true;
+    let basic_meters = proto::meter_request(None);
+    let mut wanted_meters = proto::meter_request(Some(proto::OUT_FX1));
+    let mut all_meters = true;
+    let mut meters_received = false;
     let mut watchdog = tokio::time::interval(Duration::from_secs(2));
 
     loop {
@@ -635,6 +638,7 @@ async fn live_loop(
                 if let Some((cmd, payload)) = reassembler.push(&value) {
                     if cmd == proto::CMD_METER_UPDATE {
                         last_meter = tokio::time::Instant::now();
+                        meters_received = true;
                     } else {
                         log_debug!("[BLE] <- 0x{:02X} {:02X?}", cmd, &payload[..payload.len().min(24)]);
                     }
@@ -648,6 +652,13 @@ async fn live_loop(
                         _ => {}
                     }
                     match decode_event(cmd, &payload) {
+                        Some(BleEvent::Meters(mut values)) => {
+                            if !all_meters {
+                                // Not asked for: the mixer fills these with 0 dB.
+                                values[12..].fill(0);
+                            }
+                            let _ = event_tx.send(BleEvent::Meters(values));
+                        }
                         Some(ev) => { let _ = event_tx.send(ev); }
                         None if cmd == proto::CMD_MIXER_STATE => {
                             log_warn!("[BLE] Could not decode mixer state ({} bytes)", payload.len());
@@ -684,6 +695,9 @@ async fn live_loop(
                 let mut failed = false;
                 for packet in batch {
                     log_debug!("[BLE] -> {:02X?}", packet);
+                    if packet[0] == proto::CMD_METER_REQUEST && packet != basic_meters {
+                        wanted_meters = packet.clone();
+                    }
                     if let Err(e) = link.write(&packet).await {
                         log_warn!("[BLE] Write failed: {}", e);
                         failed = true;
@@ -701,10 +715,12 @@ async fn live_loop(
             _ = watchdog.tick() => {
                 subscribed |= received_any;
                 if subscribed && last_meter.elapsed() > Duration::from_secs(3) {
-                    // In case the mixer does not know the meters of the monitors.
-                    monitor_meters = !monitor_meters;
-                    log_debug!("[BLE] No meters; asking again, monitors: {}", monitor_meters);
-                    let _ = tx.send(SessionCommand::Send(proto::meter_request(monitor_meters)));
+                    // Meters also pause while many faders move. Only a mixer that never
+                    // sent any may not know those of the monitors and effects.
+                    all_meters = meters_received || !all_meters;
+                    log_debug!("[BLE] No meters; asking again, all: {}", all_meters);
+                    let request = if all_meters { &wanted_meters } else { &basic_meters };
+                    let _ = tx.send(SessionCommand::Send(request.clone()));
                     last_meter = tokio::time::Instant::now();
                 }
                 if !link.is_connected().await {

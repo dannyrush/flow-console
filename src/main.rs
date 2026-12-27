@@ -466,7 +466,8 @@ fn animate_demo_meters(controller: &mut FLOW8Controller) {
         let level = wobble(10.0 + side as f32 * 0.4) * main_fader;
         update(slot, level);
     }
-    for (i, slot) in controller.meters.monitors.iter_mut().enumerate() {
+    let meters = &mut controller.meters;
+    for (i, slot) in meters.monitors.iter_mut().chain(&mut meters.effects).enumerate() {
         update(slot, wobble(20.0 + i as f32) * main_fader);
     }
 }
