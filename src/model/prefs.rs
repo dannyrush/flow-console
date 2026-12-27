@@ -1,4 +1,4 @@
-//! Preferences of this program, kept in a small file next to it.
+//! Preferences of this program, kept in a small file.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -56,12 +56,26 @@ impl Default for Prefs {
     }
 }
 
-/// Folder of the program, where its files are kept.
-pub fn program_dir() -> PathBuf {
-    std::env::current_exe()
+/// Folder for the files of the program: next to it, or in the user's
+/// application data when it was installed.
+pub fn data_dir() -> PathBuf {
+    let program = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."))
+        .unwrap_or_else(|| PathBuf::from("."));
+    choose_dir(program, std::env::var_os("APPDATA").map(PathBuf::from))
+}
+
+fn choose_dir(program: PathBuf, app_data: Option<PathBuf>) -> PathBuf {
+    // Put there by the installer.
+    if program.join("unins000.exe").exists() {
+        if let Some(dir) = app_data.map(|d| d.join("FLOW Console")) {
+            if std::fs::create_dir_all(&dir).is_ok() {
+                return dir;
+            }
+        }
+    }
+    program
 }
 
 /// Replaces a file in one step, so a crash never leaves half of it.
@@ -104,6 +118,20 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_installed_program_keeps_its_files_apart() {
+        let dir = std::env::temp_dir().join(format!("flow8-dirs-{}", std::process::id()));
+        let (program, app_data) = (dir.join("program"), dir.join("data"));
+        std::fs::create_dir_all(&program).unwrap();
+        assert_eq!(choose_dir(program.clone(), Some(app_data.clone())), program);
+        std::fs::write(program.join("unins000.exe"), "").unwrap();
+        assert_eq!(choose_dir(program.clone(), None), program);
+        let chosen = choose_dir(program, Some(app_data.clone()));
+        assert_eq!(chosen, app_data.join("FLOW Console"));
+        assert!(chosen.is_dir());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn preferences_survive_a_restart() {

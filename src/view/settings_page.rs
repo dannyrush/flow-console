@@ -75,19 +75,20 @@ fn program_section(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage
         let message = |v: bool| (v != value).then_some(InterfaceMessage::Extra(Extra::Toggle(which)));
         choice(label, [(off, !value, message(false)), (on, value, message(true))])
     };
-    section(
-        "PROGRAM",
-        vec![
-            switch("Mixer and app layers", Pref::LayerLink, p.layer_link, "INDEPENDENT", "LAYERS FOLLOW"),
-            switch("Show decibels", Pref::Decibel, p.show_decibel, "OFF", "ON"),
-            switch("Show MUTE and SOLO", Pref::ShowMute, p.show_mute, "OFF", "ON"),
-            switch("Finer sliders", Pref::FinerSliders, p.finer_sliders, "OFF", "ON"),
-            switch("Full parametric EQ", Pref::Parametric, p.full_parametric, "OFF", "ON"),
-            switch("Turning knobs", Pref::CircularKnobs, p.circular_knobs, "UP / DOWN", "CIRCULAR"),
-            switch("Closing the window", Pref::CloseToTray, p.close_to_tray, "EXITS", "HIDES TO TRAY"),
-            switch("Keep the screen on", Pref::AlwaysOn, p.always_on, "OFF", "ON"),
-        ],
-    )
+    let mut rows = vec![
+        switch("Mixer and app layers", Pref::LayerLink, p.layer_link, "INDEPENDENT", "LAYERS FOLLOW"),
+        switch("Show decibels", Pref::Decibel, p.show_decibel, "OFF", "ON"),
+        switch("Show MUTE and SOLO", Pref::ShowMute, p.show_mute, "OFF", "ON"),
+        switch("Finer sliders", Pref::FinerSliders, p.finer_sliders, "OFF", "ON"),
+        switch("Full parametric EQ", Pref::Parametric, p.full_parametric, "OFF", "ON"),
+        switch("Turning knobs", Pref::CircularKnobs, p.circular_knobs, "UP / DOWN", "CIRCULAR"),
+        switch("Closing the window", Pref::CloseToTray, p.close_to_tray, "EXITS", "HIDES TO TRAY"),
+        switch("Keep the screen on", Pref::AlwaysOn, p.always_on, "OFF", "ON"),
+    ];
+    if cfg!(windows) {
+        rows.push(switch("Start with Windows", Pref::Autostart, controller.extras.autostart, "OFF", "IN THE TRAY"));
+    }
+    section("PROGRAM", rows)
 }
 
 /// Small text that opens a page in the browser.

@@ -69,6 +69,8 @@ On Windows, closing the window hides the program next to the clock and it stays 
 
 To make closing the window quit the program, set **Closing the window** to **EXITS** in PREFERENCES.
 
+**Start with Windows** in PREFERENCES starts the program after you sign in, with only the icon next to the clock. It connects to the mixer by itself.
+
 Only one copy runs at a time. Starting the program again shows the window that is already open.
 
 ## 8. Troubleshooting

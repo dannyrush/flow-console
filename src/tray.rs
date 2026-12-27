@@ -8,7 +8,7 @@ pub enum TrayEvent {
 }
 
 #[cfg(windows)]
-pub use win::{only_copy, Tray};
+pub use win::{only_copy, set_window_icons, Tray};
 
 #[cfg(windows)]
 mod win {
@@ -84,6 +84,34 @@ mod win {
                 }
             }
         }
+    }
+
+    /// Gives the window the icons drawn for exactly the sizes it shows, instead
+    /// of one big icon made smaller. False while there is no window yet.
+    pub fn set_window_icons(title: &str) -> bool {
+        use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+        let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        unsafe {
+            let mut found = None;
+            let window = loop {
+                let Ok(window) = FindWindowExW(None, found, PCWSTR::null(), PCWSTR(title.as_ptr())) else { return false };
+                let mut process = 0;
+                GetWindowThreadProcessId(window, Some(&mut process));
+                if process == std::process::id() {
+                    break window;
+                }
+                found = Some(window);
+            };
+            let Ok(module) = GetModuleHandleW(None) else { return true };
+            let dpi = GetDpiForWindow(window);
+            for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+                let size = GetSystemMetricsForDpi(metric, dpi);
+                if let Ok(icon) = LoadImageW(Some(module.into()), ICON_RESOURCE, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) {
+                    SendMessageW(window, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(icon.0 as isize)));
+                }
+            }
+        }
+        true
     }
 
     /// Held for as long as the program runs; Windows lets go of it even after
@@ -256,6 +284,11 @@ impl Tray {
     pub fn events(&self) -> Vec<TrayEvent> {
         Vec::new()
     }
+}
+
+#[cfg(not(windows))]
+pub fn set_window_icons(_title: &str) -> bool {
+    true
 }
 
 #[cfg(not(windows))]

@@ -11,7 +11,7 @@ use crate::model::flow8::{FLOW8Controller, SNAPSHOT_COUNT};
 use crate::model::library::{Entry, Library};
 use crate::model::message::InterfaceMessage;
 use crate::model::page::Page;
-use crate::model::prefs::{program_dir, Prefs, StageLayout, STAGE_GRID};
+use crate::model::prefs::{data_dir, Prefs, StageLayout, STAGE_GRID};
 use crate::service::ble::BleStatus;
 use crate::service::ble_protocol::{self as proto, tag, ChannelSlot, FxState, GlobalState, MixerState};
 use crate::{log, log_warn};
@@ -35,6 +35,7 @@ pub enum Pref {
     AlwaysOn,
     LayerLink,
     CloseToTray,
+    Autostart,
 }
 
 /// Actions that need a second click.
@@ -96,6 +97,8 @@ enum Pending {
 
 pub struct Extras {
     pub prefs: Prefs,
+    /// The program starts together with Windows, which is where this is kept.
+    pub autostart: bool,
     pub global: GlobalState,
     /// The mixer has reported its state since the connection was made.
     pub known: bool,
@@ -133,6 +136,7 @@ pub struct Extras {
 impl Default for Extras {
     fn default() -> Self {
         Self {
+            autostart: false,
             prefs: Prefs::default(),
             global: GlobalState::default(),
             known: false,
@@ -207,10 +211,10 @@ const EQ_DEFAULT_QS: [u8; 4] = [0, 6, 6, 0];
 impl Extras {
     /// Loads what is kept on this computer.
     pub fn load() -> Self {
-        let dir = program_dir();
+        let dir = data_dir();
         let prefs = Prefs::load(&dir);
         let library = Library::open(dir.join("snapshots"), prefs.library_by_name);
-        let extras = Extras { prefs, library, ..Default::default() };
+        let extras = Extras { prefs, library, autostart: crate::autostart::is_on(), ..Default::default() };
         extras.apply_prefs();
         extras
     }
@@ -489,6 +493,18 @@ pub fn update(c: &mut FLOW8Controller, message: Extra) {
 }
 
 fn toggle(c: &mut FLOW8Controller, which: Pref) {
+    if which == Pref::Autostart {
+        let on = !c.extras.autostart;
+        if c.demo_mode {
+            c.extras.autostart = on;
+            return;
+        }
+        if let Err(e) = crate::autostart::set(on) {
+            log_warn!("[APP] Start with Windows could not be changed: {}", e);
+        }
+        c.extras.autostart = crate::autostart::is_on();
+        return;
+    }
     let p = &mut c.extras.prefs;
     let value = match which {
         Pref::Decibel => &mut p.show_decibel,
@@ -499,6 +515,7 @@ fn toggle(c: &mut FLOW8Controller, which: Pref) {
         Pref::AlwaysOn => &mut p.always_on,
         Pref::LayerLink => &mut p.layer_link,
         Pref::CloseToTray => &mut p.close_to_tray,
+        Pref::Autostart => return,
     };
     *value = !*value;
     p.save();

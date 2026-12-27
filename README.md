@@ -20,7 +20,7 @@ An unofficial desktop controller for the Behringer FLOW 8 mixer, working over Bl
 * **Bus pages**: level, balance, limiter and 9-band EQ for MAIN and the monitors; preset, parameters and tap tempo for the effects.
 * **Snapshots**: load, save, rename and delete the 15 snapshots in the mixer, and keep any number of mixes on the computer.
 * **Setup**: routing, input types and presets, foot switch, output levels, mixer name.
-* **System tray** (Windows): closing the window keeps the program running next to the clock. This can be switched off.
+* **System tray** (Windows): closing the window keeps the program running next to the clock. This can be switched off. The program can also start together with Windows.
 
 ## Screenshots
 
@@ -36,6 +36,12 @@ An unofficial desktop controller for the Behringer FLOW 8 mixer, working over Bl
 * The FLOW 8 accepts one Bluetooth control connection at a time, so close the FLOW Mix app on your phone.
 
 A USB cable is optional. When there is one, some controls are sent over it, and the program can be used over USB alone, without meters and without knowing the state of the mixer.
+
+## Installing on Windows
+
+Download **FLOW-Console-Setup** from the [Releases](https://github.com/dannyrush/flow-console/releases) page and run it. It installs for the current user and needs no administrator. The installer is not signed, so Windows may warn about an unknown publisher.
+
+**FLOW-Console-Portable** is a zip with the program alone: unpack it anywhere and run it. It keeps its settings in its own folder.
 
 ## How to use it
 

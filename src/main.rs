@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 pub mod logger;
+mod autostart;
 mod ble_sync;
 mod extras;
 mod model;
@@ -145,6 +146,7 @@ fn boot() -> FLOW8Controller {
         return controller;
     }
 
+    controller.in_tray = start_hidden();
     controller.extras = extras::Extras::load();
     try_connect_flow8(&mut controller);
     controller
@@ -211,6 +213,11 @@ fn tray_allowed() -> bool {
     !demo_requested() || std::env::var("FLOW8_TRAY").is_ok()
 }
 
+/// Started by Windows after signing in: only the tray icon is shown.
+fn start_hidden() -> bool {
+    tray_allowed() && std::env::args().any(|a| a == autostart::HIDDEN)
+}
+
 fn main() -> iced::Result {
     let demo = demo_requested();
     let title = if demo { DEMO_NAME } else { APPLICATION_NAME };
@@ -237,6 +244,7 @@ fn main() -> iced::Result {
             size: initial_window_size(),
             min_size: Some(Size::new(MIN_WIDTH, MIN_HEIGHT)),
             resizable: true,
+            visible: !start_hidden(),
             icon: Some(icon),
             position: window::Position::Centered,
             // Decided in `update_program`: to the tray or the end.
@@ -343,6 +351,10 @@ fn update_program(controller: &mut FLOW8Controller, message: InterfaceMessage) -
 /// picked there.
 fn tray_tick(controller: &mut FLOW8Controller) -> Task<InterfaceMessage> {
     use tray::{Tray, TrayEvent};
+    if !controller.window_icons_set {
+        let title = if controller.demo_mode { DEMO_NAME } else { APPLICATION_NAME };
+        controller.window_icons_set = tray::set_window_icons(title);
+    }
     if !controller.extras.prefs.close_to_tray {
         controller.tray = None;
         controller.tray_failed = false;
@@ -352,6 +364,10 @@ fn tray_tick(controller: &mut FLOW8Controller) -> Task<InterfaceMessage> {
         if controller.tray_failed {
             log_warn!("[APP] No tray icon; closing the window ends the program");
         }
+    }
+    // Never without both the window and the icon.
+    if controller.in_tray && controller.tray.is_none() {
+        return window::latest().map(InterfaceMessage::ShowWindow);
     }
     let events = controller.tray.as_ref().map(Tray::events).unwrap_or_default();
     if events.contains(&TrayEvent::Exit) {
@@ -369,6 +385,9 @@ fn exit_program(controller: &mut FLOW8Controller) -> Task<InterfaceMessage> {
     controller.tray = None;
     iced::exit()
 }
+
+/// Right after signing in to Windows, Bluetooth may not be ready yet.
+const BLE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Time to confirm RESET with a second click.
 pub const RESET_CONFIRM: std::time::Duration = std::time::Duration::from_secs(3);
@@ -652,6 +671,15 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
 
             if controller.demo_mode {
                 animate_demo_meters(controller);
+            } else if !controller.ble_available
+                && controller.tick_counter % 25 == 0
+                && controller.started.elapsed() < BLE_WAIT
+                && ble::is_ble_available()
+            {
+                log!("[APP] BLE adapter detected");
+                controller.ble_available = true;
+                controller.ble_status = ble::BleStatus::Disconnected;
+                start_ble_connection(controller);
             }
 
             if let Some(ref ble_rx) = controller.ble_status_receiver {

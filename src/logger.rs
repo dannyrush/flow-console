@@ -64,10 +64,7 @@ pub fn init() {
         .set(Mutex::new(VecDeque::with_capacity(RING_BUFFER_CAPACITY)))
         .ok();
 
-    let path = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(LOG_FILENAME)))
-        .unwrap_or_else(|| PathBuf::from(LOG_FILENAME));
+    let path = crate::model::prefs::data_dir().join(LOG_FILENAME);
 
     let header = format!(
         "=== FLOW Console v{} ===\n{}",

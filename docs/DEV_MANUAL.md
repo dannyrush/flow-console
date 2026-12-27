@@ -31,6 +31,7 @@ cargo clippy --release -- -D warnings
 | `src/main.rs` | Start, connecting, the update loop, demo mode |
 | `src/ble_sync.rs` | Which command each control sends, and applying what the mixer reports |
 | `src/extras.rs` | Snapshots, routing, inputs, STAGE layout, preferences |
+| `src/autostart.rs` | Start with Windows |
 | `src/tray.rs` | Tray icon and the single-copy lock (Windows) |
 | `src/service/ble_protocol.rs` | Bluetooth frames, value scales, state records |
 | `src/service/ble.rs` | Bluetooth session: scan, connect, reconnect |
@@ -41,4 +42,17 @@ cargo clippy --release -- -D warnings
 
 ## Files the program writes
 
-Next to the program: `flow8-settings.json` (preferences and STAGE layout) and `flow-console.log`.
+`flow8-settings.json` (preferences and STAGE layout), `flow-console.log` and the folder `snapshots` (mixes kept on the computer). They are next to the program, or in `%APPDATA%\FLOW Console` when it was installed. Uninstalling leaves them there.
+
+**Start with Windows** is an entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` that starts the program with `--hidden`.
+
+## Installer and release
+
+With [Inno Setup 6](https://jrsoftware.org/isinfo.php), after `cargo build --release`:
+
+```bash
+ISCC installer/flow-console.iss
+powershell -ExecutionPolicy Bypass -File installer/portable.ps1
+```
+
+The installer and the portable zip are in `target/installer`. Pushing a tag such as `v1.0.0` builds everything on GitHub and makes a release. The version is the one in `Cargo.toml`.

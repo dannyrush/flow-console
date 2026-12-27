@@ -31,6 +31,7 @@ pub struct FLOW8Controller {
     pub ble_status: BleStatus,
     pub ble_status_receiver: Option<mpsc::Receiver<BleStatus>>,
     pub ble_available: bool,
+    pub started: std::time::Instant,
     pub ble_connection: Arc<Mutex<Option<BleConnection>>>,
     pub tick_counter: u32,
     pub snapshot_names: Vec<Option<String>>,
@@ -62,6 +63,7 @@ pub struct FLOW8Controller {
     pub tray_failed: bool,
     /// The window is closed and only the tray icon is left.
     pub in_tray: bool,
+    pub window_icons_set: bool,
     /// Started with FLOW8_DEMO=1: no device required, simulated meters.
     pub demo_mode: bool,
 }
@@ -153,6 +155,7 @@ impl FLOW8Controller {
             ble_status: BleStatus::Unavailable,
             ble_status_receiver: None,
             ble_available: false,
+            started: std::time::Instant::now(),
             ble_connection: Arc::new(Mutex::new(None)),
             tick_counter: 0,
             reset_armed_at: None,
@@ -171,6 +174,7 @@ impl FLOW8Controller {
             tray: None,
             tray_failed: false,
             in_tray: false,
+            window_icons_set: false,
             demo_mode: false,
         }
     }
