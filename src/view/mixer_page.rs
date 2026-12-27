@@ -331,10 +331,11 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
         .height(Length::Fixed(STRIP_HEADER_BAND + STRIP_HEADER_AREA))
         .style(style::bg(style::MASTER_HEADER_BG));
 
-    let meters: Vec<Option<MeterReading>> = if target == MixTarget::Main {
-        controller.meters.main.to_vec()
-    } else {
-        vec![None]
+    let meters: Vec<Option<MeterReading>> = match target {
+        MixTarget::Main => controller.meters.main.to_vec(),
+        MixTarget::Mon1 => vec![controller.meters.monitors[0]],
+        MixTarget::Mon2 => vec![controller.meters.monitors[1]],
+        MixTarget::Fx1 | MixTarget::Fx2 => vec![None],
     };
 
     let detail_btn = button(centered(

@@ -577,7 +577,7 @@ fn glide(previous: Option<MeterReading>, byte: u8, dt: f32) -> Option<MeterReadi
 
 /// Moves the bars towards the last reported values. These follow
 /// `proto::METER_REQUEST_CHANNELS`: inputs 1–4, then L/R pairs for 5/6, 7/8,
-/// USB/BT and Main.
+/// USB/BT and Main, MON1 and MON2.
 fn animate_meters(controller: &mut FLOW8Controller) {
     let now = Instant::now();
     let dt = controller
@@ -594,6 +594,8 @@ fn animate_meters(controller: &mut FLOW8Controller) {
     }
     m.main[0] = glide(m.main[0], v[10], dt);
     m.main[1] = glide(m.main[1], v[11], dt);
+    m.monitors[0] = glide(m.monitors[0], v[12], dt);
+    m.monitors[1] = glide(m.monitors[1], v[13], dt);
 }
 
 /// Disconnects a live session, if any.

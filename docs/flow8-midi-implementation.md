@@ -980,4 +980,6 @@ MeterRequest channel bytes: low nibble = channel ID; `0x40` = input, mono; `0xC0
 | 8–9 | USB/BT L/R |
 | 10–11 | Main L/R |
 
+This program adds `4A 4B` (MON1 and MON2, mono), which the app does not ask for. The mixer answers with values 12 and 13; confirmed on a FLOW 8 with music on the monitors.
+
 The values use the level scale (3). Index 191 = 0 dBFS.

@@ -81,6 +81,8 @@ pub const OUT_MAIN: u8 = 15;
 /// Meter request used by the official app: inputs 1–4 mono, 5/6, 7/8,
 /// USB/BT and Main stereo → 12 meter values.
 pub const METER_REQUEST_CHANNELS: [u8; 8] = [0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF];
+/// Added by this program, mono: MON1 and MON2 → values 12 and 13.
+pub const METER_REQUEST_MONITORS: [u8; 2] = [0x40 | OUT_MON1, 0x40 | OUT_MON2];
 
 // --- Framing ------------------------------------------------------------------
 
@@ -472,9 +474,13 @@ pub fn fx_setup(fx: &FxState) -> Vec<u8> {
     frame(CMD_FX_SETUP, &[fx.id, fx.val1, fx.val2, fx.val3, routes])
 }
 
-pub fn meter_request() -> Vec<u8> {
-    let mut payload = vec![METER_REQUEST_CHANNELS.len() as u8];
-    payload.extend_from_slice(&METER_REQUEST_CHANNELS);
+pub fn meter_request(monitors: bool) -> Vec<u8> {
+    let mut channels = METER_REQUEST_CHANNELS.to_vec();
+    if monitors {
+        channels.extend_from_slice(&METER_REQUEST_MONITORS);
+    }
+    let mut payload = vec![channels.len() as u8];
+    payload.extend_from_slice(&channels);
     payload.resize(1 + 15, 0);
     frame(CMD_METER_REQUEST, &payload)
 }
@@ -965,7 +971,7 @@ fn restore_levels(id: u8, a: Levels, b: Levels, out: &mut Vec<Vec<u8>>) {
     }
 }
 
-/// Meter update: 15 level bytes (first 12 used, see METER_REQUEST_CHANNELS)
+/// Meter update: 15 level bytes (in the order of the request, a pair for stereo)
 /// and a 16-bit gain-reduction mask.
 pub fn parse_meters(p: &[u8]) -> Option<[u8; 15]> {
     let mut r = Reader::new(p);
@@ -980,7 +986,10 @@ pub(crate) mod tests {
     fn frames_match_captures() {
         assert_eq!(frame(0x06, &[0x01, 0x0F, 0xFF]), vec![0x06, 0x01, 0x01, 0x0F, 0xFF, 0x16]);
         assert_eq!(get_mixer_state(), vec![0x37, 0x01, 0x38]);
-        assert_eq!(&meter_request()[..11], &[0x21, 0x01, 0x08, 0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF]);
+        assert_eq!(&meter_request(false)[..11], &[0x21, 0x01, 0x08, 0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF]);
+        let with_monitors = meter_request(true);
+        assert_eq!(&with_monitors[..13], &[0x21, 0x01, 0x0A, 0x40, 0x41, 0x42, 0x43, 0xC4, 0xC5, 0xC6, 0xCF, 0x4A, 0x4B]);
+        assert_eq!(with_monitors.len(), meter_request(false).len());
     }
 
     #[test]

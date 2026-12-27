@@ -614,13 +614,14 @@ async fn live_loop(
         proto::get_setting(proto::tag::DEVICE_NAME),
         proto::get_setting(proto::tag::CHANNEL_STATES),
         proto::get_setting(proto::tag::LAYER_LINK),
-        proto::meter_request(),
+        proto::meter_request(true),
     ] {
         let _ = tx.send(SessionCommand::Send(packet));
     }
 
     let mut reassembler = proto::Reassembler::default();
     let mut last_meter = tokio::time::Instant::now();
+    let mut monitor_meters = true;
     let mut watchdog = tokio::time::interval(Duration::from_secs(2));
 
     loop {
@@ -700,7 +701,10 @@ async fn live_loop(
             _ = watchdog.tick() => {
                 subscribed |= received_any;
                 if subscribed && last_meter.elapsed() > Duration::from_secs(3) {
-                    let _ = tx.send(SessionCommand::Send(proto::meter_request()));
+                    // In case the mixer does not know the meters of the monitors.
+                    monitor_meters = !monitor_meters;
+                    log_debug!("[BLE] No meters; asking again, monitors: {}", monitor_meters);
+                    let _ = tx.send(SessionCommand::Send(proto::meter_request(monitor_meters)));
                     last_meter = tokio::time::Instant::now();
                 }
                 if !link.is_connected().await {

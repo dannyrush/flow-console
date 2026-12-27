@@ -20,6 +20,8 @@ pub struct Meters {
     pub channels: [Option<MeterReading>; 7],
     /// Main bus left / right.
     pub main: [Option<MeterReading>; 2],
+    /// MON1 and MON2.
+    pub monitors: [Option<MeterReading>; 2],
 }
 
 pub struct FLOW8Controller {
