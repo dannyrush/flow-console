@@ -3,7 +3,8 @@ use crate::model::{
     flow8::FLOW8Controller,
     message::InterfaceMessage,
 };
-use crate::view::widgets::{sync_dot, v_slider, format_send};
+use crate::service::ble_protocol::{OUT_FX1, OUT_FX2, OUT_MON1, OUT_MON2};
+use crate::view::{controls::held_level, mixer_page::{fader_message, level_text}, widgets::{sync_dot, v_slider}};
 use iced::{
     widget::{column, container, row, text, Column, Row, Space},
     Center, Element, Fill,
@@ -15,7 +16,7 @@ pub fn view_sends(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage>
     let children: Vec<Element<InterfaceMessage>> = controller
         .channels
         .iter()
-        .map(|c| build_channel_sends(c))
+        .map(|c| build_channel_sends(controller, c))
         .collect();
 
     Row::with_children(children)
@@ -26,18 +27,15 @@ pub fn view_sends(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage>
         .into()
 }
 
-fn build_channel_sends(channel: &Channel) -> Element<'_, InterfaceMessage> {
+fn build_channel_sends<'a>(controller: &FLOW8Controller, channel: &'a Channel) -> Element<'a, InterfaceMessage> {
     let ch_id = channel.id;
+    let send = |label, output, synced| send_fader(label, controller.level(ch_id, output), synced, fader_message(ch_id, output));
     let sends = &channel.sends;
 
     let mon_group = column![
         row![
-            send_fader("1", sends.mon1, sends.mon1_synced, move |v| {
-                InterfaceMessage::SendMon1(ch_id, v)
-            }),
-            send_fader("2", sends.mon2, sends.mon2_synced, move |v| {
-                InterfaceMessage::SendMon2(ch_id, v)
-            }),
+            send("1", OUT_MON1, sends.mon1_synced),
+            send("2", OUT_MON2, sends.mon2_synced),
         ]
         .spacing(10)
         .align_y(iced::Alignment::End),
@@ -48,12 +46,8 @@ fn build_channel_sends(channel: &Channel) -> Element<'_, InterfaceMessage> {
 
     let fx_group = column![
         row![
-            send_fader("1", sends.fx1, sends.fx1_synced, move |v| {
-                InterfaceMessage::SendFx1(ch_id, v)
-            }),
-            send_fader("2", sends.fx2, sends.fx2_synced, move |v| {
-                InterfaceMessage::SendFx2(ch_id, v)
-            }),
+            send("1", OUT_FX1, sends.fx1_synced),
+            send("2", OUT_FX2, sends.fx2_synced),
         ]
         .spacing(10)
         .align_y(iced::Alignment::End),
@@ -62,7 +56,7 @@ fn build_channel_sends(channel: &Channel) -> Element<'_, InterfaceMessage> {
     .align_x(Center)
     .spacing(4);
 
-    let mut header: Column<'_, InterfaceMessage> = column![text(channel.display_label()).size(13)]
+    let mut header: Column<'a, InterfaceMessage> = column![text(channel.display_label()).size(13)]
         .align_x(Center);
     if !channel.name.is_empty() {
         header = header.push(text(&channel.name).size(11));
@@ -97,7 +91,7 @@ where
 {
     column![
         sync_dot(is_synced),
-        v_slider(0..=127, value, SEND_FADER_HEIGHT, on_change, format_send(value)),
+        v_slider(0..=255, value, SEND_FADER_HEIGHT, move |v| on_change(held_level(v as f32)), level_text(value)),
         text(label).size(11),
     ]
     .align_x(Center)

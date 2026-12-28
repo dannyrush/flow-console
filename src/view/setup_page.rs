@@ -1,6 +1,7 @@
 //! Setup menu (gear icon): side menu with snapshots, FX, overviews and
 //! preferences; the selected page is shown on the right.
 
+use crate::lang::t;
 use super::icons::{icon, Icon};
 use super::style::{self, BOLD};
 use super::top_bar::{centered_in, TOP_BAR_HEIGHT};
@@ -14,7 +15,7 @@ const MENU_WIDTH: f32 = 210.0;
 
 pub fn view_setup<'a>(controller: &'a FLOW8Controller, content: Element<'a, InterfaceMessage>) -> Element<'a, InterfaceMessage> {
     let header = row![
-        text("SETUP").size(15).font(BOLD).color(style::WHITE).width(Fill),
+        text(t("SETUP")).size(15).font(BOLD).color(style::WHITE).width(Fill),
         button(container(icon(Icon::Close, 20.0, 20.0, style::WHITE)).center(Fill))
             .on_press(InterfaceMessage::NavigateTo(Page::Mixer))
             .width(38)

@@ -9,7 +9,7 @@
 //! * double-click to reset to the default value.
 
 use super::style;
-use crate::service::ble_protocol::{level_byte_to_cc, level_cc_to_byte};
+use crate::service::ble_protocol::LEVEL_0_DB;
 use iced::{
     alignment,
     mouse::{self, ScrollDelta},
@@ -224,15 +224,51 @@ fn label(frame: &mut Frame, content: impl Into<String>, at: Point, size: f32, co
 /// fader is proportional to them, so -10 dB (128) is half way up.
 const TRAVEL: f32 = 255.0;
 
-/// The scale has 21 lines; every fifth one is a main line with a number.
-const TICKS: u8 = 20;
-/// Scale numbers printed on the mixer, evenly spaced along the travel.
-const TICK_LABELS: [(u8, &str); 5] = [(255, "10"), (191, "0"), (128, "-10"), (64, "-30"), (0, "-\u{221E}")];
+/// While dragging, 0 dB holds the cap this many steps (0.16 dB) to each side.
+const HOLD: f32 = 2.5;
+/// One notch of the wheel, about half a decibel.
+const WHEEL_STEP: f32 = 3.0;
+
+/// A dragged level: the finest step of the mixer, with a light hold at 0 dB.
+pub fn held_level(position: f32) -> u8 {
+    let unity = LEVEL_0_DB as f32;
+    if (position - unity).abs() <= HOLD { LEVEL_0_DB } else { position.round().clamp(0.0, TRAVEL) as u8 }
+}
+
+/// The level after turning the wheel, which never passes 0 dB without a stop.
+fn wheeled_level(from: u8, steps: f32) -> u8 {
+    let to = (from as f32 + steps * WHEEL_STEP).clamp(0.0, TRAVEL) as u8;
+    let passes = (from < LEVEL_0_DB && to > LEVEL_0_DB) || (from > LEVEL_0_DB && to < LEVEL_0_DB);
+    if passes { LEVEL_0_DB } else { to }
+}
+
+/// Numbers of the scale, as on the X Air mixers, whose faders have the same
+/// travel: 0 dB at three quarters, -10 dB half way, -30 dB at one quarter.
+const SCALE: [(i8, &str); 11] = [
+    (10, "10"), (5, "5"), (0, "0"), (-5, "-5"), (-10, "-10"), (-20, "-20"), (-30, "-30"), (-40, "-40"), (-50, "-50"),
+    (-60, "-60"), (SILENCE, "-\u{221E}"),
+];
+/// Stands for the lower end of the scale.
+const SILENCE: i8 = i8::MIN;
+/// Lines of the scale from the first level down to the second, that many
+/// decibels apart.
+const SCALE_STEPS: [(i8, i8, usize); 3] = [(10, -10, 1), (-10, -30, 2), (-30, -60, 5)];
+
+/// Position of a line of the scale along the travel.
+fn scale_position(db: i8) -> f32 {
+    let db = db as f32;
+    // The mixer's scale in one piece per slope.
+    match db {
+        _ if db >= -10.0 => LEVEL_0_DB as f32 + db * 6.4,
+        _ if db >= -30.0 => 127.5 + (db + 10.0) * 3.19,
+        _ if db >= -60.0 => 64.0 + (db + 30.0) * 1.6,
+        _ => 0.0,
+    }
+}
+
 pub struct Fader<F> {
-    value: u8,
-    /// Cap position for `value`, 0..=255.
-    position: f32,
-    max: u8,
+    /// Position of the cap on the mixer's level scale.
+    level: u8,
     default: u8,
     on_change: F,
     cap_line: Color,
@@ -247,12 +283,10 @@ pub struct Fader<F> {
     caption: String,
 }
 
-/// Long-throw fader. `position` is the exact level byte when the mixer has
-/// reported one (finer than the 0..=127 `value`). The meters are one bar per entry
-/// (1 = mono, 2 = stereo) and what happens to the signal.
+/// Long-throw fader for a byte of the mixer's level scale. The meters are one
+/// bar per entry (1 = mono, 2 = stereo) and what happens to the signal.
 pub fn fader<'a, M: 'a, F>(
-    value: u8,
-    position: Option<u8>,
+    level: u8,
     on_change: F,
     caption: String,
     cap_line: Color,
@@ -263,10 +297,8 @@ where
     F: Fn(u8) -> M + 'a,
 {
     canvas::Canvas::new(Fader {
-        value,
-        position: position.unwrap_or_else(|| level_cc_to_byte(value)) as f32,
-        max: 127,
-        default: UNITY_CC,
+        level,
+        default: LEVEL_0_DB,
         on_change,
         cap_line,
         tick_color: style::WHITE,
@@ -281,13 +313,10 @@ where
     .into()
 }
 
-fn steady<F>(position: u8, on_change: F) -> Fader<F> {
-    let value = level_byte_to_cc(position);
+fn steady<F>(level: u8, on_change: F) -> Fader<F> {
     Fader {
-        value,
-        position: position as f32,
-        max: 127,
-        default: value,
+        level,
+        default: level,
         on_change,
         cap_line: style::BLACK,
         tick_color: style::WHITE,
@@ -301,15 +330,12 @@ fn steady<F>(position: u8, on_change: F) -> Fader<F> {
 
 /// Fader for the headphones: a click or double click must never make them
 /// suddenly loud.
-pub fn steady_fader<'a, M: 'a, F>(position: u8, caption: String, on_change: F) -> Element<'a, M>
+pub fn steady_fader<'a, M: 'a, F>(level: u8, caption: String, on_change: F) -> Element<'a, M>
 where
     F: Fn(u8) -> M + 'a,
 {
-    canvas::Canvas::new(Fader { caption, ..steady(position, on_change) }).width(Length::Fill).height(Length::Fill).into()
+    canvas::Canvas::new(Fader { caption, ..steady(level, on_change) }).width(Length::Fill).height(Length::Fill).into()
 }
-
-/// CC value that corresponds to 0 dB on a -70..+10 dB linear scale.
-pub const UNITY_CC: u8 = 111;
 
 struct FaderGeometry {
     track_x: f32,
@@ -318,7 +344,7 @@ struct FaderGeometry {
     cap: Size,
     /// Length of a scale line on each side of the track.
     tick_len: f32,
-    /// Whether the scale numbers fit between the lines and the meter.
+    /// Whether the scale numbers fit to the left of the lines.
     labels: bool,
     meter_x: f32,
     meter_w: f32,
@@ -329,19 +355,13 @@ const REDUCTION_ROOM: f32 = 6.0;
 /// Part of the meter height the line fills at most.
 const REDUCTION_SHARE: f32 = 0.5;
 const TICK_GAP: f32 = 6.0;
-const LABEL_ROOM: f32 = 24.0;
+const LABEL_ROOM: f32 = 21.0;
 /// Height of the level below the track.
 const CAPTION_ROOM: f32 = 22.0;
 /// Half the width of the longest one.
 const CAPTION_HALF: f32 = 27.0;
 
 impl<F> Fader<F> {
-    /// Whether `v` has to be sent. The mixer also has levels just above zero
-    /// that already count as off here; pulling those down must reach it.
-    fn changes(&self, v: u8) -> bool {
-        v != self.value || (v == 0 && self.position > 0.0)
-    }
-
     fn geometry(&self, bounds: Size) -> FaderGeometry {
         let meter_w = (bounds.width * 0.07).clamp(7.0, 10.0);
         let meters = self.meters.len().max(1) as f32;
@@ -351,15 +371,15 @@ impl<F> Fader<F> {
         let cap = Size::new(cap_w, (cap_w * 1.55).min(bounds.height * 0.22));
         let tick_len = cap_w * 0.72;
         let half = TICK_GAP + tick_len;
-        let labels = meter_x >= 2.0 * half + LABEL_ROOM;
+        let labels = meter_x >= 2.0 * half + LABEL_ROOM + REDUCTION_ROOM;
         // Centred in the strip unless the numbers or the meter need the room.
-        let right = meter_x - if labels { LABEL_ROOM } else { 4.0 };
+        let (left, right) = if labels { (LABEL_ROOM, meter_x - REDUCTION_ROOM) } else { (0.0, meter_x - 4.0) };
         // The headphone fader has a smaller cap than the output next to it,
         // but the same travel, so that their scales line up.
         let tallest = if self.steady { Size::new(46.0, (46.0 * 1.55f32).min(bounds.height * 0.22)) } else { cap };
         let margin = tallest.height / 2.0 + 2.0;
         FaderGeometry {
-            track_x: (bounds.width / 2.0).min(right - half).max(half),
+            track_x: (bounds.width / 2.0).min(right - half).max(left + half),
             top: margin,
             bottom: bounds.height - self.caption_room() - margin,
             cap,
@@ -412,7 +432,7 @@ where
                     state.held = None;
                     return Some(Action::publish((self.on_change)(self.default)).and_capture());
                 }
-                let cap_y = self.position_to_y(&g, state.cap.shown.unwrap_or(self.position));
+                let cap_y = self.position_to_y(&g, state.cap.shown.unwrap_or(self.level as f32));
                 state.grab_offset = if (p.y - cap_y).abs() <= g.cap.height / 2.0 {
                     p.y - cap_y
                 } else {
@@ -421,13 +441,13 @@ where
                 if self.steady || fineness() < 1.0 {
                     // No jump: the cap moves slowly from where it is.
                     state.start_pos = p.y;
-                    state.start_value = self.position;
+                    state.start_value = self.level as f32;
                     return Some(Action::capture());
                 }
                 let position = self.y_to_position(&g, p.y - state.grab_offset);
-                state.cap.snap(position);
-                let v = level_byte_to_cc(position.round() as u8);
-                Some(if self.changes(v) {
+                let v = held_level(position);
+                state.cap.snap(if v == LEVEL_0_DB { v as f32 } else { position });
+                Some(if v != self.level {
                     Action::publish((self.on_change)(v)).and_capture()
                 } else {
                     Action::capture()
@@ -441,9 +461,9 @@ where
                 } else {
                     self.y_to_position(&g, y - state.grab_offset)
                 };
-                state.cap.snap(position);
-                let v = level_byte_to_cc(position.round() as u8);
-                Some(if self.changes(v) {
+                let v = held_level(position);
+                state.cap.snap(if v == LEVEL_0_DB { v as f32 } else { position });
+                Some(if v != self.level {
                     Action::publish((self.on_change)(v)).and_capture()
                 } else {
                     Action::request_redraw().and_capture()
@@ -452,12 +472,11 @@ where
             Some(Pointer::Release) => Some(Action::capture()),
             None => match event {
                 Event::Window(iced::window::Event::RedrawRequested(now)) if state.held.is_none() => {
-                    state.cap.step(self.position, *now).then(Action::request_redraw)
+                    state.cap.step(self.level as f32, *now).then(Action::request_redraw)
                 }
                 Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
-                    let steps = wheel_steps(delta);
-                    let v = clamp_u8(self.value as f32 + steps, 0, self.max);
-                    self.changes(v).then(|| Action::publish((self.on_change)(v)).and_capture())
+                    let v = wheeled_level(self.level, wheel_steps(delta));
+                    (v != self.level).then(|| Action::publish((self.on_change)(v)).and_capture())
                 }
                 _ => None,
             },
@@ -476,12 +495,19 @@ where
         let g = self.geometry(bounds.size());
 
         // Scale lines on both sides of the track.
-        for i in 0..=TICKS {
-            let y = self.position_to_y(&g, i as f32 * TRAVEL / TICKS as f32);
-            let (color, h) = if i % 5 == 0 { (self.tick_color, 2.0) } else { (style::TICK_MINOR, 1.0) };
+        let mut line = |position: f32, color: Color, h: f32| {
+            let y = self.position_to_y(&g, position);
             for x in [g.track_x - TICK_GAP - g.tick_len, g.track_x + TICK_GAP] {
                 frame.fill_rectangle(Point::new(x, y - h / 2.0), Size::new(g.tick_len, h), color);
             }
+        };
+        for (from, to, step) in SCALE_STEPS {
+            for db in (to..=from).step_by(step) {
+                line(scale_position(db), style::TICK_MINOR, 1.0);
+            }
+        }
+        for (db, _) in SCALE {
+            line(scale_position(db), self.tick_color, 2.0);
         }
 
         // Track.
@@ -495,7 +521,7 @@ where
         );
 
         // Cap: grey upper half, white lower half, coloured line on the value.
-        let cy = self.position_to_y(&g, state.cap.shown.unwrap_or(self.position));
+        let cy = self.position_to_y(&g, state.cap.shown.unwrap_or(self.level as f32));
         let top_left = Point::new(g.track_x - g.cap.width / 2.0, cy - g.cap.height / 2.0);
         let mut band = |y: f32, h: f32, color: Color| {
             frame.fill_rectangle(Point::new(top_left.x, y), Size::new(g.cap.width, h), color);
@@ -507,12 +533,28 @@ where
         band(cy - 2.5, 1.5, style::TICK_MINOR);
         band(cy - 1.0, 3.0, self.cap_line);
 
-        // Scale numbers between the lines and the meter.
+        // Scale numbers, as many as have room above each other.
         if g.labels {
-            let left = g.track_x + TICK_GAP + g.tick_len;
-            for (position, name) in TICK_LABELS {
-                let at = Point::new((left + g.meter_x - REDUCTION_ROOM) / 2.0, self.position_to_y(&g, position as f32));
-                label(&mut frame, name, at, 11.0, self.label_color);
+            const SIZE: f32 = 10.5;
+            let right = g.track_x - TICK_GAP - g.tick_len - 3.0;
+            let mut last = f32::NEG_INFINITY;
+            for (db, name) in SCALE {
+                let y = self.position_to_y(&g, scale_position(db));
+                // The end of the scale always has its number.
+                if y - last < SIZE || (db == -60 && g.bottom - y < SIZE) {
+                    continue;
+                }
+                last = y;
+                frame.fill_text(canvas::Text {
+                    content: name.to_string(),
+                    position: Point::new(right, y + SIZE * style::FONT_DROP),
+                    color: self.label_color,
+                    size: Pixels(SIZE),
+                    font: style::BOLD,
+                    align_x: alignment::Horizontal::Right.into(),
+                    align_y: alignment::Vertical::Center,
+                    ..canvas::Text::default()
+                });
             }
         }
 
@@ -706,8 +748,8 @@ pub enum KnobScale {
     Linear,
     /// Evenly, but drawn from the centre outwards (balance).
     Centred,
-    /// A level, turned like the mixer's own faders. Holds the exact position.
-    Level(u8),
+    /// A byte of the mixer's level scale, turned like its faders.
+    Level,
 }
 
 /// Colours and captions of a knob.
@@ -758,10 +800,9 @@ impl<F> Knob<F> {
         }
     }
 
-    /// A level knob; `exact` is the mixer's own position when known.
-    pub fn level(value: u8, exact: Option<u8>, label: String, on_change: F) -> Self {
-        let position = exact.unwrap_or_else(|| level_cc_to_byte(value));
-        Self::new(value, 0..=127, UNITY_CC, label, on_change).scale(KnobScale::Level(position))
+    /// A level knob, on the same scale as the faders.
+    pub fn level(level: u8, label: String, on_change: F) -> Self {
+        Self::new(level, 0..=255, LEVEL_0_DB, label, on_change).scale(KnobScale::Level)
     }
 
     pub fn scale(mut self, scale: KnobScale) -> Self {
@@ -809,23 +850,15 @@ impl<F> Knob<F> {
             .into()
     }
 
-    /// Whether `v` has to be sent, see `Fader::changes`.
-    fn changes(&self, v: u8) -> bool {
-        v != self.value || (v == 0 && matches!(self.scale, KnobScale::Level(1..)))
-    }
-
     /// Turn of the knob, 0.0 ..= 1.0.
     fn turn(&self) -> f32 {
-        match self.scale {
-            KnobScale::Level(position) => position as f32 / TRAVEL,
-            _ => (self.value.clamp(self.min, self.max) - self.min) as f32 / (self.max - self.min).max(1) as f32,
-        }
+        (self.value.clamp(self.min, self.max) - self.min) as f32 / (self.max - self.min).max(1) as f32
     }
 
     fn value_at(&self, turn: f32) -> u8 {
         let turn = turn.clamp(0.0, 1.0);
         match self.scale {
-            KnobScale::Level(_) => level_byte_to_cc((turn * TRAVEL).round() as u8),
+            KnobScale::Level => held_level(turn * TRAVEL),
             _ => clamp_u8(self.min as f32 + turn * (self.max - self.min) as f32, self.min, self.max),
         }
     }
@@ -845,7 +878,7 @@ where
             return None;
         }
         let publish = |v: u8| {
-            Some(if self.changes(v) {
+            Some(if v != self.value {
                 Action::publish((self.on_change)(v)).and_capture()
             } else {
                 Action::capture()
@@ -876,8 +909,12 @@ where
             Some(Pointer::Release) => Some(Action::capture()),
             None => match event {
                 Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
-                    let v = clamp_u8(self.value as f32 + wheel_steps(delta), self.min, self.max);
-                    self.changes(v).then(|| Action::publish((self.on_change)(v)).and_capture())
+                    let steps = wheel_steps(delta);
+                    let v = match self.scale {
+                        KnobScale::Level => wheeled_level(self.value, steps),
+                        _ => clamp_u8(self.value as f32 + steps, self.min, self.max),
+                    };
+                    (v != self.value).then(|| Action::publish((self.on_change)(v)).and_capture())
                 }
                 _ => None,
             },
@@ -1145,10 +1182,8 @@ mod tests {
     #[test]
     fn fader_travel_matches_the_mixer() {
         let f = Fader {
-            value: 0,
-            position: 0.0,
-            max: 127,
-            default: UNITY_CC,
+            level: 0,
+            default: LEVEL_0_DB,
             on_change: |_: u8| (),
             cap_line: Color::BLACK,
             tick_color: Color::WHITE,
@@ -1197,12 +1232,12 @@ mod tests {
 
     #[test]
     fn level_knob_turns_like_the_fader() {
-        let knob = Knob::level(UNITY_CC, Some(191), String::new(), |_: u8| ());
+        let knob = Knob::level(LEVEL_0_DB, String::new(), |_: u8| ());
         // 0 dB is three quarters of the way round, as in the mobile app.
         assert!((knob.turn() - 0.75).abs() < 0.01);
-        assert_eq!(knob.value_at(0.75), UNITY_CC);
+        assert_eq!(knob.value_at(0.75), LEVEL_0_DB);
         assert_eq!(knob.value_at(0.0), 0);
-        assert_eq!(knob.value_at(2.0), 127);
+        assert_eq!(knob.value_at(2.0), 255);
     }
 
     #[test]
@@ -1219,7 +1254,7 @@ mod tests {
         }
         let moved = Event::Mouse(mouse::Event::CursorMoved { position: Point::new(56.0, 39.0) });
         let action = canvas::Program::update(&fader, &mut state, &moved, bounds, at(39.0)).unwrap();
-        assert!(action.into_inner().0.is_none_or(|v| v.abs_diff(fader.value) <= 1));
+        assert!(action.into_inner().0.is_none_or(|v| v.abs_diff(fader.level) <= 1));
     }
 
     #[test]
@@ -1247,7 +1282,7 @@ mod tests {
         assert!(l.is_none() && r.is_some());
         // Moves only its own fader, also when it slides over the other one.
         let (l, r) = both(touch::Event::FingerMoved { id: one, position: Point::new(256.0, 50.0) });
-        assert_eq!(sent(l), Some(127));
+        assert_eq!(sent(l), Some(255));
         assert!(r.is_none());
         let (l, r) = both(touch::Event::FingerMoved { id: two, position: Point::new(256.0, 450.0) });
         assert!(l.is_none());
@@ -1297,10 +1332,32 @@ mod tests {
     }
 
     #[test]
-    fn a_level_just_above_zero_can_be_pulled_down() {
-        let knob = |position| Knob::level(0, Some(position), String::new(), |_: u8| ());
-        assert!(knob(7).changes(0));
-        assert!(!knob(0).changes(0));
+    fn a_drag_stops_at_every_step_and_holds_at_0_db() {
+        let fader = |level| Fader { steady: false, ..steady(level, |v| v) };
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(112.0, 560.0));
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let mut state = DragState::default();
+        let cap = |level: u8| { let f = fader(level); let g = f.geometry(bounds.size()); f.position_to_y(&g, level as f32) };
+        let start = cap(150);
+        canvas::Program::update(&fader(150), &mut state, &press, bounds, mouse::Cursor::Available(Point::new(56.0, start)));
+        // Pulled up pixel by pixel: every step comes, except next to 0 dB.
+        let (mut now, mut seen) = (150u8, Vec::new());
+        let mut y = start;
+        while y > cap(220) {
+            y -= 1.0;
+            let at = Point::new(56.0, y);
+            let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+            let action = canvas::Program::update(&fader(now), &mut state, &moved, bounds, mouse::Cursor::Available(at));
+            if let Some(v) = action.and_then(|a: Action<u8>| a.into_inner().0) {
+                now = v;
+                seen.push(v);
+            }
+        }
+        let expected: Vec<u8> = (151..=220).filter(|v| !matches!(v, 189 | 190 | 192 | 193)).collect();
+        assert!(seen.len() > 60);
+        assert_eq!(seen, expected[..seen.len()]);
+        // The wheel stops at 0 dB too.
+        assert_eq!([wheeled_level(190, 1.0), wheeled_level(192, -1.0), wheeled_level(191, 1.0), wheeled_level(1, -1.0)], [191, 191, 194, 0]);
     }
 
     #[test]
@@ -1312,11 +1369,12 @@ mod tests {
     }
 
     #[test]
-    fn numbered_ticks_sit_on_main_lines() {
-        for (position, _) in TICK_LABELS {
-            let nearest = (position as f32 / TRAVEL * TICKS as f32).round() as u8;
-            assert_eq!(nearest % 5, 0);
-            assert!((nearest as f32 * TRAVEL / TICKS as f32 - position as f32).abs() < 1.0);
+    fn the_scale_shows_what_the_mixer_sets() {
+        let lines = SCALE_STEPS.into_iter().flat_map(|(from, to, step)| (to..=from).step_by(step));
+        for db in lines.chain(SCALE.map(|(db, _)| db)) {
+            let shown = crate::service::ble_protocol::level_byte_to_db(scale_position(db).round() as u8);
+            assert!(if db == SILENCE { shown <= -144.0 } else { (shown - db as f32).abs() < 0.5 }, "{db}: {shown}");
         }
+        assert_eq!(scale_position(0).round() as u8, LEVEL_0_DB);
     }
 }

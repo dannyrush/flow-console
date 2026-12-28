@@ -48,11 +48,6 @@ pub fn send_over_ble(controller: &mut FLOW8Controller, message: &InterfaceMessag
 /// The command for controls that always use Bluetooth while it is connected.
 fn packet_for(controller: &mut FLOW8Controller, message: &InterfaceMessage) -> Option<Vec<u8>> {
     Some(match *message {
-        InterfaceMessage::Level(ch, v) => level(controller, ch, proto::OUT_MAIN, v),
-        InterfaceMessage::SendMon1(ch, v) => level(controller, ch, proto::OUT_MON1, v),
-        InterfaceMessage::SendMon2(ch, v) => level(controller, ch, proto::OUT_MON2, v),
-        InterfaceMessage::SendFx1(ch, v) => level(controller, ch, proto::OUT_FX1, v),
-        InterfaceMessage::SendFx2(ch, v) => level(controller, ch, proto::OUT_FX2, v),
         InterfaceMessage::Mute(ch, current) => proto::channel_mute(ch, !current),
         InterfaceMessage::Solo(ch, current) => proto::channel_solo(ch, !current),
         InterfaceMessage::Balance(ch, v) => {
@@ -86,7 +81,6 @@ fn packet_for(controller: &mut FLOW8Controller, message: &InterfaceMessage) -> O
             return None;
         }
         // Sent over MIDI, but the mixer still reports the change back over BLE.
-        InterfaceMessage::BusLevel(idx, ..) => return midi_bus(controller, proto::CMD_CHANNEL_MASTER, idx),
         InterfaceMessage::BusBalance(idx, ..) => return midi_bus(controller, proto::CMD_CHANNEL_PAN, idx),
         InterfaceMessage::BusLimiter(idx, ..) => return midi_bus(controller, proto::CMD_CHANNEL_LIMITER, idx),
         InterfaceMessage::BusNineBandEq(idx, _, band, _) => {
@@ -104,11 +98,6 @@ fn packet_for(controller: &mut FLOW8Controller, message: &InterfaceMessage) -> O
 /// The command for controls that use USB MIDI when there is a cable.
 fn packet_without_usb(controller: &mut FLOW8Controller, message: &InterfaceMessage) -> Option<Vec<u8>> {
     Some(match *message {
-        InterfaceMessage::BusLevel(idx, _, v) => {
-            let id = output_for_bus(idx);
-            controller.level_bytes.insert((id, id), proto::level_cc_to_byte(v));
-            proto::channel_level(id, id, v)
-        }
         InterfaceMessage::BusBalance(idx, _, v) => proto::channel_pan(output_for_bus(idx), v),
         InterfaceMessage::BusLimiter(idx, _, v) => proto::channel_limiter(output_for_bus(idx), v),
         InterfaceMessage::BusNineBandEq(idx, _, band, v) => {
@@ -162,6 +151,7 @@ pub fn send_fx_mute(controller: &mut FLOW8Controller, muted: bool) {
     for i in 0..controller.extras.fx.len() {
         let id = controller.extras.fx[i].id;
         controller.extras.fx[i].muted = muted;
+        controller.buses[3 + i].is_muted = muted;
         send(controller, proto::channel_mute(id, muted));
     }
 }
@@ -171,32 +161,54 @@ pub fn send_phantom(controller: &FLOW8Controller, ch: u8, on: bool) -> bool {
     send(controller, proto::channel_phantom(ch, on))
 }
 
-fn level(controller: &mut FLOW8Controller, ch: u8, dst: u8, cc: u8) -> Vec<u8> {
-    mark_sent(controller, proto::CMD_CHANNEL_MASTER, ch, dst);
-    // The echo is ignored for a moment, so keep the exact value sent.
-    controller.level_bytes.insert((ch, dst), proto::level_cc_to_byte(cc));
-    proto::channel_level(ch, dst, cc)
+/// Moves a fader over Bluetooth. False when there is no session.
+pub fn send_level(controller: &mut FLOW8Controller, source: u8, output: u8, level: u8) -> bool {
+    if !send(controller, proto::channel_level(source, output, level)) {
+        return false;
+    }
+    mark_sent(controller, proto::CMD_CHANNEL_MASTER, source, if source == output { 0 } else { output });
+    true
+}
+
+/// The level message for a fader, on the scale of the USB MIDI commands.
+pub fn level_message(source: u8, output: u8, cc: u8) -> Option<InterfaceMessage> {
+    if source == output {
+        return bus_for_output(output).map(|(idx, bus_id)| InterfaceMessage::BusLevel(idx, bus_id, cc));
+    }
+    Some(match output {
+        proto::OUT_MAIN => InterfaceMessage::Level(source, cc),
+        proto::OUT_MON1 => InterfaceMessage::SendMon1(source, cc),
+        proto::OUT_MON2 => InterfaceMessage::SendMon2(source, cc),
+        proto::OUT_FX1 => InterfaceMessage::SendFx1(source, cc),
+        proto::OUT_FX2 => InterfaceMessage::SendFx2(source, cc),
+        _ => return None,
+    })
 }
 
 /// The headphone level.
-pub fn phones(controller: &mut FLOW8Controller, cc: u8) -> Vec<u8> {
+pub fn phones(controller: &mut FLOW8Controller, level: u8) -> Vec<u8> {
     mark_sent(controller, proto::CMD_CHANNEL_MASTER, proto::OUT_PHONES, proto::OUT_PHONES);
-    proto::channel_level(proto::OUT_PHONES, proto::OUT_PHONES, cc)
+    proto::channel_level(proto::OUT_PHONES, proto::OUT_PHONES, level)
+}
+
+/// Delay of an output.
+pub fn delay(controller: &mut FLOW8Controller, output: u8, samples: u32) -> Vec<u8> {
+    mark_sent(controller, proto::CMD_CHANNEL_DELAY, output, 0);
+    proto::channel_delay(output, samples)
 }
 
 /// The mixer reported its headphone level.
 fn phones_reported(controller: &mut FLOW8Controller, value: u8) {
     if !recently_sent(controller, proto::CMD_CHANNEL_MASTER, proto::OUT_PHONES, proto::OUT_PHONES) {
         controller.extras.phones = Some(value);
+        if value > 0 {
+            controller.extras.phones_before = None;
+        }
     }
 }
 
 fn midi_bus(controller: &mut FLOW8Controller, cmd: u8, idx: u8) -> Option<Vec<u8>> {
-    let output = output_for_bus(idx);
-    mark_sent(controller, cmd, output, 0);
-    if cmd == proto::CMD_CHANNEL_MASTER {
-        controller.level_bytes.remove(&(output, output));
-    }
+    mark_sent(controller, cmd, output_for_bus(idx), 0);
     None
 }
 
@@ -382,22 +394,19 @@ fn apply_event(
         }
         BleEvent::Setting { tag, data } => extras::setting_reported(controller, tag, data),
         BleEvent::SnapshotsChanged => log!("[BLE] Snapshots changed on the mixer; names requested"),
-        BleEvent::SnapshotLoaded => log!("[BLE] Snapshot loaded on the mixer; state requested"),
+        BleEvent::SnapshotLoaded => {
+            log!("[BLE] Snapshot loaded on the mixer; state requested");
+            controller.extras.forget_eq_off(None);
+        }
         BleEvent::Level { id, dst, value } => {
             if !input_ok(id) || recently_sent(controller, proto::CMD_CHANNEL_MASTER, id, dst) {
                 return;
             }
             controller.level_bytes.insert((id, dst), value);
             let cc = proto::level_byte_to_cc(value);
-            let msg = match dst {
-                proto::OUT_MAIN => InterfaceMessage::Level(id, cc),
-                proto::OUT_MON1 => InterfaceMessage::SendMon1(id, cc),
-                proto::OUT_MON2 => InterfaceMessage::SendMon2(id, cc),
-                proto::OUT_FX1 => InterfaceMessage::SendFx1(id, cc),
-                proto::OUT_FX2 => InterfaceMessage::SendFx2(id, cc),
-                _ => return,
-            };
-            apply(controller, msg);
+            if let Some(msg) = level_message(id, dst, cc) {
+                apply(controller, msg);
+            }
         }
         BleEvent::Mute { id, on } if input_ok(id) => {
             let c = &mut controller.channels[id as usize];
@@ -408,6 +417,18 @@ fn apply_event(
             let c = &mut controller.channels[id as usize];
             c.is_soloed = on;
             c.solo_synced = true;
+        }
+        BleEvent::Mute { id, on } if bus_for_output(id).is_some() => extras::output_muted(controller, id, on),
+        BleEvent::Solo { id, on } => {
+            if let Some((idx, _)) = bus_for_output(id) {
+                controller.buses[idx as usize].is_soloed = on;
+            }
+        }
+        BleEvent::Phase { id, on } if input_ok(id) => controller.channels[id as usize].phase = on,
+        BleEvent::Delay { id, samples } => {
+            if let Some((idx, _)) = bus_for_output(id).filter(|_| !recently_sent(controller, proto::CMD_CHANNEL_DELAY, id, 0)) {
+                controller.buses[idx as usize].delay = samples;
+            }
         }
         BleEvent::Phantom { id, on } if input_ok(id) => {
             let c = &mut controller.channels[id as usize];
@@ -446,6 +467,7 @@ fn apply_input(
         let c = &mut controller.channels[id as usize];
         c.is_muted = s.muted;
         c.is_soloed = s.solo;
+        c.phase = s.phase;
         c.phantom_pwr.is_on = s.phantom;
         c.mute_synced = true;
         c.solo_synced = true;
@@ -475,7 +497,9 @@ fn apply_input(
         InterfaceMessage::EqHi,
     ];
     for (band, make) in eq.iter().enumerate() {
-        apply(controller, make(id, proto::eq_byte_to_cc(s.peq_gain[band])));
+        if !recently_sent(controller, proto::CMD_CHANNEL_PEQ, id, band as u8) {
+            apply(controller, make(id, proto::eq_byte_to_cc(s.peq_gain[band])));
+        }
     }
 }
 
@@ -489,7 +513,7 @@ fn low_cut_cc(on: bool, hz: u16) -> u8 {
 
 /// Bus index in the UI model (Main 0, Mon1 1, Mon2 2, FX1 3, FX2 4) and its
 /// MIDI bus id (7–11).
-fn bus_for_output(id: u8) -> Option<(u8, u8)> {
+pub fn bus_for_output(id: u8) -> Option<(u8, u8)> {
     match id {
         proto::OUT_MAIN => Some((0, 7)),
         proto::OUT_MON1 => Some((1, 8)),
@@ -527,22 +551,32 @@ fn apply_output(
         }
         controller.level_bytes.insert((ch, s.id), value);
         let cc = proto::level_byte_to_cc(value);
-        let msg = match s.id {
-            proto::OUT_MAIN => InterfaceMessage::Level(ch, cc),
-            proto::OUT_MON1 => InterfaceMessage::SendMon1(ch, cc),
-            _ => InterfaceMessage::SendMon2(ch, cc),
-        };
-        apply(controller, msg);
+        if let Some(msg) = level_message(ch, s.id, cc) {
+            apply(controller, msg);
+        }
     }
     if let Some(geq) = controller.extras.geq.get_mut(idx as usize) {
         *geq = Some((s.geq_freq, s.geq_q));
     }
-    controller.level_bytes.insert((s.id, s.id), s.vol);
-    apply(controller, InterfaceMessage::BusLevel(idx, bus_id, proto::level_byte_to_cc(s.vol)));
-    apply(controller, InterfaceMessage::BusBalance(idx, bus_id, proto::pan_byte_to_cc(s.pan)));
-    apply(controller, InterfaceMessage::BusLimiter(idx, bus_id, proto::limiter_byte_to_cc(s.limiter)));
+    let bus = &mut controller.buses[idx as usize];
+    (bus.is_muted, bus.is_soloed) = (s.muted, s.solo);
+    if !recently_sent(controller, proto::CMD_CHANNEL_DELAY, s.id, 0) {
+        controller.buses[idx as usize].delay = s.delay;
+    }
+    if !recently_sent(controller, proto::CMD_CHANNEL_MASTER, s.id, 0) {
+        controller.level_bytes.insert((s.id, s.id), s.vol);
+        apply(controller, InterfaceMessage::BusLevel(idx, bus_id, proto::level_byte_to_cc(s.vol)));
+    }
+    if !recently_sent(controller, proto::CMD_CHANNEL_PAN, s.id, 0) {
+        apply(controller, InterfaceMessage::BusBalance(idx, bus_id, proto::pan_byte_to_cc(s.pan)));
+    }
+    if !recently_sent(controller, proto::CMD_CHANNEL_LIMITER, s.id, 0) {
+        apply(controller, InterfaceMessage::BusLimiter(idx, bus_id, proto::limiter_byte_to_cc(s.limiter)));
+    }
     for (band, &g) in s.geq_gain.iter().enumerate() {
-        apply(controller, InterfaceMessage::BusNineBandEq(idx, bus_id, band as u8, proto::eq_byte_to_cc(g)));
+        if !recently_sent(controller, proto::CMD_CHANNEL_GEQ, s.id, band as u8) {
+            apply(controller, InterfaceMessage::BusNineBandEq(idx, bus_id, band as u8, proto::eq_byte_to_cc(g)));
+        }
     }
 }
 
@@ -562,13 +596,11 @@ fn apply_fx(
         }
         controller.level_bytes.insert((ch, s.id), value);
         let cc = proto::level_byte_to_cc(value);
-        let msg = if s.id == proto::OUT_FX1 {
-            InterfaceMessage::SendFx1(ch, cc)
-        } else {
-            InterfaceMessage::SendFx2(ch, cc)
-        };
-        apply(controller, msg);
+        if let Some(msg) = level_message(ch, s.id, cc) {
+            apply(controller, msg);
+        }
     }
+    controller.buses[idx as usize].is_muted = s.muted;
     if let Some(fx) = controller.extras.fx.iter_mut().find(|fx| fx.id == s.id) {
         *fx = s.clone();
         show_fx(controller, s.id, apply);
@@ -653,9 +685,8 @@ mod tests {
         let mut c = FLOW8Controller::new();
         phones_reported(&mut c, 0x72);
         assert_eq!(c.extras.phones, Some(0x72));
-        let packet = phones(&mut c, proto::level_byte_to_cc(0x5F));
-        assert_eq!(packet[..4], [0x06, 0x01, 9, 9]);
-        assert!(packet[4].abs_diff(0x5F) <= 1);
+        let packet = phones(&mut c, 0x5F);
+        assert_eq!(packet[..5], [0x06, 0x01, 9, 9, 0x5F]);
         // The echo of our own change does not move the knob back.
         phones_reported(&mut c, 0x10);
         assert_eq!(c.extras.phones, Some(0x72));
@@ -677,7 +708,6 @@ mod tests {
             assert_eq!(packet_for(&mut c, &m), None, "USB is used for this when there is a cable");
             packet_without_usb(&mut c, &m).expect("has a Bluetooth command")
         };
-        assert_eq!(sent(BusLevel(0, 7, 127))[..5], [6, 1, 15, 15, 255]);
         assert_eq!(sent(BusBalance(0, 7, 64))[..4], [0, 1, 15, 127]);
         assert_eq!(sent(BusLimiter(1, 8, 127))[..4], [0x14, 1, 10, 120]);
         assert_eq!(sent(BusNineBandEq(2, 9, 4, 64))[..8], [3, 1, 11, 4, 0x03, 0xE8, 8, 127]);
@@ -690,13 +720,28 @@ mod tests {
     }
 
     #[test]
+    fn faders_reach_every_step_of_the_mixer() {
+        let mut c = FLOW8Controller::new();
+        c.demo_mode = true;
+        for output in [proto::OUT_MAIN, proto::OUT_MON2, proto::OUT_FX1] {
+            for source in [2, output] {
+                for level in 0..=255 {
+                    crate::update(&mut c, InterfaceMessage::Fader { source, output, level });
+                    assert_eq!(c.level(source, output), level);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_fader_pulled_to_zero_stays_there() {
         let mut c = FLOW8Controller::new();
+        c.demo_mode = true;
         // As read from a real mixer: off for the display, but not quite zero.
+        c.channels[5].channel_strip.level = 0;
         c.level_bytes.insert((5, proto::OUT_MAIN), 7);
-        assert_eq!(c.exact_level(5, proto::OUT_MAIN, 0), Some(7));
-        let packet = level(&mut c, 5, proto::OUT_MAIN, 0);
-        assert_eq!(packet[2..5], [5, proto::OUT_MAIN, 0]);
+        assert_eq!(c.level(5, proto::OUT_MAIN), 7);
+        crate::update(&mut c, InterfaceMessage::Fader { source: 5, output: proto::OUT_MAIN, level: 0 });
         assert_eq!(c.exact_level(5, proto::OUT_MAIN, 0), Some(0));
     }
 }

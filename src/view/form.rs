@@ -1,5 +1,6 @@
 //! Rows of labelled choices, used by the routing, input and preference pages.
 
+use crate::lang::t;
 use super::style::{self, BOLD};
 use super::top_bar::centered;
 use crate::model::message::InterfaceMessage;
@@ -92,6 +93,6 @@ pub fn input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
 /// Shown on pages that need the Bluetooth link while it is not there.
 pub fn offline_hint<'a>(can_edit: bool) -> Option<Element<'a, InterfaceMessage>> {
     (!can_edit).then(|| {
-        text("Connect the mixer over Bluetooth to change these settings.").size(13).color(style::UNSYNCED).into()
+        text(t("Connect the mixer over Bluetooth to change these settings.")).size(13).color(style::UNSYNCED).into()
     })
 }

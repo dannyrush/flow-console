@@ -33,6 +33,9 @@ pub enum InterfaceMessage {
     SendFx1(ChannelId, u8),
     SendFx2(ChannelId, u8),
 
+    /// Moves a fader to a byte of the mixer's level scale. An output's own
+    /// fader has the output (Bluetooth ID) as its source.
+    Fader { source: u8, output: u8, level: u8 },
     BusLevel(BusIdx, BusId, u8),
     BusBalance(BusIdx, BusId, u8),
     BusLimiter(BusIdx, BusId, u8),

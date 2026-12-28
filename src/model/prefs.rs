@@ -19,6 +19,7 @@ pub const STAGE_GRID: StageLayout = [
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    pub language: crate::lang::Lang,
     pub show_decibel: bool,
     pub finer_sliders: bool,
     pub show_mute: bool,
@@ -35,6 +36,11 @@ pub struct Prefs {
     /// A mixer has been connected before, so pairing needs no explaining.
     pub connected_before: bool,
     pub stage_layout: StageLayout,
+    /// Inputs 1 + 2 and 3 + 4 move together.
+    pub pairs: [bool; 2],
+    /// EQ bands that are switched off: channel or output, band, and the gain
+    /// that comes back.
+    pub eq_off: Vec<(u8, u8, u8)>,
     #[serde(skip)]
     file: Option<PathBuf>,
 }
@@ -42,6 +48,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            language: Default::default(),
             show_decibel: true,
             finer_sliders: false,
             show_mute: true,
@@ -54,6 +61,8 @@ impl Default for Prefs {
             look_for_updates: true,
             connected_before: false,
             stage_layout: STAGE_GRID,
+            pairs: [false; 2],
+            eq_off: Vec::new(),
             file: None,
         }
     }

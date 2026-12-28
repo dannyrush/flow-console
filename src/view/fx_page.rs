@@ -3,7 +3,10 @@ use crate::model::{
     flow8::FLOW8Controller,
     message::InterfaceMessage,
 };
-use crate::view::widgets::{sync_label, v_slider, h_slider, format_level, format_percent, UNSYNCED_COLOR};
+use crate::lang::t;
+use crate::ble_sync::output_for_bus;
+use crate::view::{controls::held_level, mixer_page::{fader_message, level_text}};
+use crate::view::widgets::{sync_label, v_slider, h_slider, format_percent, UNSYNCED_COLOR};
 use crate::view::{form::BUTTON_HEIGHT, style, top_bar::centered};
 use iced::{
     widget::{button, column, container, row, text, tooltip, Column, Row, Space},
@@ -18,8 +21,8 @@ pub fn view_fx(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
     let fx1_col = build_fx_slot_column(&controller.fx_slots[0]);
     let fx2_col = build_fx_slot_column(&controller.fx_slots[1]);
 
-    let fx1_bus_col = build_fx_bus_fader(fx_buses.first().copied());
-    let fx2_bus_col = build_fx_bus_fader(fx_buses.get(1).copied());
+    let fx1_bus_col = build_fx_bus_fader(controller, fx_buses.first().copied());
+    let fx2_bus_col = build_fx_bus_fader(controller, fx_buses.get(1).copied());
 
     let tap_tempo = build_tap_tempo_btn();
     let mute_btn = build_mute_btn(controller.fx_muted);
@@ -89,18 +92,17 @@ fn build_fx_slot_column(fx: &FxSlot) -> Element<'_, InterfaceMessage> {
         .into()
 }
 
-fn build_fx_bus_fader(bus: Option<&Bus>) -> Element<'_, InterfaceMessage> {
+fn build_fx_bus_fader<'a>(controller: &FLOW8Controller, bus: Option<&'a Bus>) -> Element<'a, InterfaceMessage> {
     if let Some(bus) = bus {
-        let bus_idx = bus.index;
-        let bus_id = bus.id;
+        let output = output_for_bus(bus.index);
+        let level = controller.level(output, output);
+        let moved = fader_message(output, output);
 
         column![
             text(bus.label()).size(12),
             Space::new().height(4),
-            sync_label("Level", 10.0, bus.bus_strip.level_synced),
-            v_slider(1..=127, bus.bus_strip.level, FX_BUS_FADER_HEIGHT, move |v| {
-                InterfaceMessage::BusLevel(bus_idx, bus_id, v)
-            }, format_level(bus.bus_strip.level)),
+            sync_label(t("Level"), 10.0, bus.bus_strip.level_synced),
+            v_slider(0..=255, level, FX_BUS_FADER_HEIGHT, move |v| moved(held_level(v as f32)), level_text(level)),
         ]
         .align_x(Center)
         .spacing(4)
@@ -157,7 +159,7 @@ fn build_preset_grid(fx: &FxSlot) -> Element<'_, InterfaceMessage> {
     }
 
     column![
-        sync_label("Preset", 12.0, fx.preset_synced),
+        sync_label(t("Preset"), 12.0, fx.preset_synced),
         Space::new().height(4),
         grid,
     ]
@@ -201,7 +203,7 @@ fn build_tap_tempo_btn() -> Element<'static, InterfaceMessage> {
 
     tooltip(
         tap_btn,
-        container(text("Tap repeatedly to set FX2 tempo.\nOnly works with delay/echo presets (1-12).").size(10))
+        container(text(t("Tap repeatedly to set FX2 tempo.\nOnly works with delay/echo presets (1-12).")).size(10))
             .padding(6)
             .style(style::bg(iced::Color::from_rgb8(0x10, 0x10, 0x10))),
         tooltip::Position::Top,

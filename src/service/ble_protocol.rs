@@ -351,8 +351,9 @@ pub fn freq_turned(range: (u16, u16), hz: u16, position: u8) -> u16 {
 
 // --- Outgoing commands ------------------------------------------------------
 
-pub fn channel_level(id: u8, dst: u8, cc: u8) -> Vec<u8> {
-    frame(CMD_CHANNEL_MASTER, &[id, dst, level_cc_to_byte(cc)])
+/// `level` is a byte of the level scale. A bus's own fader is (id, id).
+pub fn channel_level(id: u8, dst: u8, level: u8) -> Vec<u8> {
+    frame(CMD_CHANNEL_MASTER, &[id, dst, level])
 }
 
 pub fn channel_mute(id: u8, muted: bool) -> Vec<u8> {
@@ -361,6 +362,17 @@ pub fn channel_mute(id: u8, muted: bool) -> Vec<u8> {
 
 pub fn channel_solo(id: u8, solo: bool) -> Vec<u8> {
     frame(CMD_CHANNEL_SOLO, &[id, solo as u8])
+}
+
+/// Turns the signal of an input upside down.
+pub fn channel_phase(id: u8, on: bool) -> Vec<u8> {
+    frame(CMD_CHANNEL_PHASE, &[id, on as u8])
+}
+
+/// Delay of MAIN, MON1 or MON2, in samples.
+pub fn channel_delay(id: u8, samples: u32) -> Vec<u8> {
+    let [a, b, c, d] = samples.to_be_bytes();
+    frame(CMD_CHANNEL_DELAY, &[id, a, b, c, d])
 }
 
 pub fn channel_pan(id: u8, cc: u8) -> Vec<u8> {
@@ -928,7 +940,7 @@ fn restore_input(a: &InputState, b: &InputState, out: &mut Vec<Vec<u8>>) {
         out.push(channel_phantom(id, b.phantom));
     }
     if a.phase != b.phase {
-        out.push(frame(CMD_CHANNEL_PHASE, &[id, b.phase as u8]));
+        out.push(channel_phase(id, b.phase));
     }
     if (a.hpf_on, a.hpf_freq) != (b.hpf_on, b.hpf_freq) {
         out.push(channel_hpf(id, b.hpf_on, b.hpf_freq));
@@ -960,9 +972,7 @@ fn restore_output(a: &OutputState, b: &OutputState, out: &mut Vec<Vec<u8>>) {
         }
     }
     if a.delay != b.delay {
-        let mut p = vec![id];
-        p.extend_from_slice(&b.delay.to_be_bytes());
-        out.push(frame(CMD_CHANNEL_DELAY, &p));
+        out.push(channel_delay(id, b.delay));
     }
     restore_levels(id, (a.vol, &a.input_levels), (b.vol, &b.input_levels), out);
 }
@@ -981,7 +991,7 @@ fn restore_levels(id: u8, a: Levels, b: Levels, out: &mut Vec<Vec<u8>>) {
 }
 
 /// Level byte of 0 dB.
-const LEVEL_0_DB: u8 = 191;
+pub const LEVEL_0_DB: u8 = 191;
 
 /// Meter update: 15 level bytes (in the order of the request, a pair for
 /// stereo) and how hard each compressor or limiter works, two bits each.

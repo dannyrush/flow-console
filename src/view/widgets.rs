@@ -77,8 +77,6 @@ where
 // ── CC → display value conversions ────────────────────────────────────
 // Ranges from FLOW 8 MIDI Implementation Chart
 
-const LEVEL_DB_MIN: f32 = -70.0;
-const LEVEL_DB_MAX: f32 = 10.0;
 const GAIN_MIN: f32 = -20.0;
 const GAIN_MAX: f32 = 60.0;
 const EQ_MIN: f32 = -15.0;
@@ -90,14 +88,6 @@ const LOWCUT_MAX_HZ: f32 = 600.0;
 
 fn cc_to_range(cc: u8, cc_max: u8, min: f32, max: f32) -> f32 {
     min + (cc as f32 / cc_max as f32) * (max - min)
-}
-
-pub fn format_level(cc: u8) -> String {
-    if cc == 0 {
-        return "OFF".to_string();
-    }
-    let db = LEVEL_DB_MIN + ((cc as f32 - 1.0) / 126.0) * (LEVEL_DB_MAX - LEVEL_DB_MIN);
-    format!("{:.1} dB", db)
 }
 
 pub fn format_gain(cc: u8) -> String {
@@ -136,10 +126,6 @@ const LIMITER_MAX: f32 = 0.0;
 pub fn format_comp(cc: u8) -> String {
     let pct = cc.min(100);
     format!("{}%", pct)
-}
-
-pub fn format_send(cc: u8) -> String {
-    format_level(cc)
 }
 
 pub fn format_percent(cc: u8) -> String {

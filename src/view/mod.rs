@@ -6,6 +6,7 @@ pub mod form;
 pub mod fx_page;
 pub mod icons;
 pub mod inputs_page;
+pub mod lock;
 pub mod mixer_page;
 pub mod pairing_page;
 pub mod routing_page;

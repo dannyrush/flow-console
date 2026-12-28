@@ -32,7 +32,7 @@ An unofficial desktop controller for the Behringer FLOW 8 mixer, working over Bl
 ## Requirements
 
 * A Behringer FLOW 8. The program has been used with one mixer; other firmware versions may behave differently.
-* Windows 10 or 11 with Bluetooth. Windows is the only system this version has been tested on. The code is written to build on Linux and macOS too, but nobody has tried it there.
+* Windows 10 or 11 with Bluetooth. It also runs on Linux when built from source. The code is written to build on macOS too, but nobody has tried it there.
 * The FLOW 8 accepts one Bluetooth control connection at a time, so close the FLOW Mix app on your phone.
 
 A USB cable is optional. When there is one, some controls are sent over it, and the program can be used over USB alone, without meters and without knowing the state of the mixer.

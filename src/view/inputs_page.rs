@@ -1,6 +1,7 @@
 //! Input set-up: what is plugged in, a starting preset and whether it is used.
 
-use super::form::{action, offline_hint, options};
+use crate::lang::t;
+use super::form::{action, choice, offline_hint, options, section};
 use super::mixer_page::{is_usb_bt, number_label};
 use super::style::{self, BOLD};
 use crate::extras::{can_edit, input_preset, Extra, INPUT_KINDS, INPUT_PRESETS};
@@ -29,12 +30,27 @@ pub fn view_inputs(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage
     }
     list = list.push(
         text(
-            "APPLY sets the gain, low cut, EQ, compressor and pan of the input to the preset's starting values. \
-             The condenser preset also switches on 48 V on inputs 1 and 2, every other preset switches it off.",
+            t("APPLY sets the gain, low cut, EQ, compressor and pan of the input to the preset's starting values. The condenser preset also switches on 48 V on inputs 1 and 2, every other preset switches it off."),
         )
         .size(12)
         .color(style::DIM_TEXT),
     );
+    let pair = |label, which: usize| {
+        let on = controller.extras.prefs.pairs[which];
+        let message = |v: bool| (v != on).then_some(InterfaceMessage::Extra(Extra::Pair(which, v)));
+        choice(label, [(t("SEPARATE"), !on, message(false)), (t("STEREO PAIR"), on, message(true))])
+    };
+    list = list.push(section(
+        t("STEREO PAIRS"),
+        vec![
+            pair(t("Inputs 1 + 2"), 0),
+            pair(t("Inputs 3 + 4"), 1),
+            text(t("In a pair the faders, MUTE, SOLO, gain, low cut, compressor and EQ of both inputs move together in this program. Pan stays separate: turn one input to the left and the other to the right."))
+                .size(12)
+                .color(style::DIM_TEXT)
+                .into(),
+        ],
+    ));
     scrollable(container(list).padding(iced::Padding { right: 14.0, ..iced::Padding::ZERO }).width(Fill)).height(Fill).into()
 }
 
@@ -46,13 +62,13 @@ fn input_row(controller: &FLOW8Controller, i: usize, editable: bool) -> Element<
 
     // Whether the input is in use; stereo inputs can also be used as mono.
     let state = |name, left, right| {
-        let on = (slot.left, slot.right) == (left, right) || (name == "ACTIVE" && (slot.left || slot.right));
+        let on = (slot.left, slot.right) == (left, right) || (name == t("ACTIVE") && (slot.left || slot.right));
         (name, on, editable.then_some(InterfaceMessage::Extra(Extra::Slot(i, ChannelSlot { left, right, ..slot }))))
     };
     let usage = if matches!(ch.channel_type, ChannelType::Stereo) && !usb {
-        options([state("OFF", false, false), state("MONO", true, false), state("STEREO", true, true)])
+        options([state(t("OFF"), false, false), state(t("MONO"), true, false), state(t("STEREO"), true, true)])
     } else {
-        options([state("OFF", false, false), state("ACTIVE", true, true)])
+        options([state(t("OFF"), false, false), state(t("ACTIVE"), true, true)])
     };
 
     let mut head = row![text(number).size(if usb { 14 } else { 22 }).font(BOLD).color(style::WHITE)].spacing(8).align_y(Center);
@@ -74,32 +90,32 @@ fn input_row(controller: &FLOW8Controller, i: usize, editable: bool) -> Element<
             .map(|p| p.kind)
             .or(stored.map(|p| p.kind))
             .or((slot.preset == 0 && (slot.kind as usize) < INPUT_KINDS.len()).then_some(slot.kind));
-        let kinds: Vec<Named> = INPUT_KINDS.iter().enumerate().map(|(k, n)| Named(k as u16, n)).collect();
-        let kind_now = kind.map(|k| Named(k as u16, INPUT_KINDS[k as usize]));
+        let kinds: Vec<Named> = INPUT_KINDS.iter().enumerate().map(|(k, n)| Named(k as u16, t(n))).collect();
+        let kind_now = kind.map(|k| Named(k as u16, t(INPUT_KINDS[k as usize])));
         let presets: Vec<Named> =
-            INPUT_PRESETS.iter().filter(|p| kind.is_none_or(|k| k == p.kind)).map(|p| Named(p.id, p.name)).collect();
-        let preset_now = chosen.and_then(input_preset).or(stored).map(|p| Named(p.id, p.name));
+            INPUT_PRESETS.iter().filter(|p| kind.is_none_or(|k| k == p.kind)).map(|p| Named(p.id, t(p.name))).collect();
+        let preset_now = chosen.and_then(input_preset).or(stored).map(|p| Named(p.id, t(p.name)));
         if editable {
             line = line
                 .push(
                     pick_list(kinds, kind_now, move |k| {
                         InterfaceMessage::Extra(Extra::Slot(i, ChannelSlot { kind: k.0 as u8, preset: 0, ..slot }))
                     })
-                    .placeholder("Type")
+                    .placeholder(t("Type"))
                     .width(Length::Fixed(126.0))
                     .text_size(13)
                     .padding([7, 8]),
                 )
                 .push(
                     pick_list(presets, preset_now, move |p| InterfaceMessage::Extra(Extra::PresetPicked(i, p.0)))
-                        .placeholder("Preset")
+                        .placeholder(t("Preset"))
                         .width(Length::Fixed(126.0))
                         .text_size(13)
                         .padding([7, 8]),
                 );
         }
         line = line.push(action(
-            "APPLY",
+            t("APPLY"),
             chosen.filter(|_| editable).map(|_| InterfaceMessage::Extra(Extra::PresetApply(i))),
             false,
             70.0,

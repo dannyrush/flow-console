@@ -4,6 +4,7 @@ pub mod logger;
 mod autostart;
 mod ble_sync;
 mod extras;
+mod lang;
 mod model;
 pub mod service;
 mod tray;
@@ -167,6 +168,19 @@ fn demo_variant(controller: &mut FLOW8Controller) {
             }
             "library" => Extra::ShowLibrary(true),
             "snapshot" => Extra::SnapshotPick(0),
+            "locked" => Extra::Lock(true),
+            "pair" => Extra::Pair(0, true),
+            "presets" => Extra::PresetsOpen(true),
+            "eqoff" => {
+                let ch = service::ble_protocol::OUT_MAIN;
+                for (id, gain) in [(0, 90), (ch, 100)] {
+                    extras::update(controller, Extra::EqBand(id, 1));
+                    controller.extras.prefs.eq_off.iter_mut().for_each(|b| if b.0 == id { b.2 = gain });
+                }
+                extras::update(controller, Extra::Delay(0, 600));
+                Extra::Phase(0)
+            }
+            "pl" | "de" | "es" | "fr" => Extra::Language(lang::Lang::from_code(variant)),
             "nomute" => Extra::Toggle(Pref::ShowMute),
             "known" => {
                 controller.extras.prefs.connected_before = true;
@@ -420,9 +434,35 @@ fn update(controller: &mut FLOW8Controller, message: InterfaceMessage) {
             return;
         }
     }
+    // The other input of a stereo pair, from where both are now.
+    let partner = extras::for_partner(controller, &message);
+    change(controller, message);
+    if let Some(message) = partner {
+        change(controller, message);
+    }
+}
+
+/// Changes one thing here and in the mixer.
+fn change(controller: &mut FLOW8Controller, message: InterfaceMessage) {
+    if let InterfaceMessage::Fader { source, output, level } = message {
+        return move_fader(controller, source, output, level);
+    }
     // Live control goes over Bluetooth when a session is up (the mixer
     // confirms each change); everything else, or no BT, uses USB MIDI.
     if !ble_sync::send_over_ble(controller, &message) {
+        match_midi_command(&message, &mut controller.midi_conn);
+    }
+    update_interface(controller, message);
+}
+
+/// Bluetooth takes every step of the mixer's faders, USB MIDI only half as many
+/// as there are.
+fn move_fader(controller: &mut FLOW8Controller, source: u8, output: u8, level: u8) {
+    let Some(message) = ble_sync::level_message(source, output, service::ble_protocol::level_byte_to_cc(level)) else { return };
+    if ble_sync::send_level(controller, source, output, level) || controller.demo_mode {
+        controller.level_bytes.insert((source, output), level);
+    } else {
+        controller.level_bytes.remove(&(source, output));
         match_midi_command(&message, &mut controller.midi_conn);
     }
     update_interface(controller, message);
@@ -455,11 +495,11 @@ fn view(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
         Page::Snapshots => view_setup(controller, view_snapshots(controller)),
     };
 
-    let content = column![].push(controller.extras.updates.news().map(view::top_bar::update_bar)).push(content);
-    iced::widget::container(content)
-        .width(Fill)
-        .height(Fill)
-        .style(style::bg(style::APP_BG))
+    let content = column![].push(controller.extras.updates.news().filter(|_| !controller.extras.locked).map(view::top_bar::update_bar)).push(content);
+    let content = iced::widget::container(content).width(Fill).height(Fill).style(style::bg(style::APP_BG));
+    iced::widget::Stack::new()
+        .push(content)
+        .push(controller.extras.locked.then(view::lock::view_lock))
         .into()
 }
 
@@ -494,8 +534,14 @@ fn animate_demo_meters(controller: &mut FLOW8Controller) {
 const SNAPSHOT_RESYNC_DELAY_MS: u64 = 500;
 
 fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage) {
+    if let Some((id, band, gain)) = extras::eq_change(&message) {
+        controller.extras.band_gain_changed(id, band, gain);
+    }
     match message {
+        // Done in `move_fader`.
+        InterfaceMessage::Fader { .. } => {}
         InterfaceMessage::NavigateTo(page) => {
+            controller.extras.presets_open = false;
             controller.current_page = page;
         }
         InterfaceMessage::Extra(message) => extras::update(controller, message),
@@ -736,11 +782,13 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
         InterfaceMessage::LoadSnapshot(n) => {
             log!("[APP] Loading snapshot {}", n + 1);
             controller.mark_all_unsynced();
+            controller.extras.forget_eq_off(None);
             controller.snapshot_resync_at = Some(std::time::Instant::now());
         }
         InterfaceMessage::ResetMixer => {
             log!("[APP] Resetting mixer to default");
             controller.mark_all_unsynced();
+            controller.extras.forget_eq_off(None);
             controller.snapshot_resync_at = Some(std::time::Instant::now());
         }
 

@@ -19,6 +19,8 @@ pub enum Icon {
     Fx,
     Back,
     Close,
+    /// A closed padlock.
+    Lock,
     /// Nine squares.
     Grid,
 }
@@ -97,6 +99,21 @@ impl<M> canvas::Program<M> for IconCanvas {
                     let corner = at(-0.5 + col * 0.37, -0.5 + row * 0.37);
                     frame.fill_rectangle(corner, Size::new(side, side), self.color);
                 }
+            }
+            Icon::Lock => {
+                let shackle = Path::new(|b| {
+                    b.move_to(at(-0.2, 0.0));
+                    b.line_to(at(-0.2, -0.2));
+                    b.arc(canvas::path::Arc {
+                        center: at(0.0, -0.2),
+                        radius: s * 0.2,
+                        start_angle: iced::Radians(std::f32::consts::PI),
+                        end_angle: iced::Radians(std::f32::consts::TAU),
+                    });
+                    b.line_to(at(0.2, 0.0));
+                });
+                frame.stroke(&shackle, line(s * 0.1));
+                frame.fill(&Path::rounded_rectangle(at(-0.36, -0.03), Size::new(s * 0.72, s * 0.5), (s * 0.07).into()), self.color);
             }
             Icon::Gear => {
                 let teeth = 8;
@@ -254,7 +271,7 @@ impl<M> canvas::Program<M> for Bracket {
                 if caption.is_empty() {
                     bar(x, 0.0, BRACKET_LINE, h);
                 } else {
-                    let half = caption.len() as f32 * 4.6 + 8.0;
+                    let half = caption.chars().count() as f32 * 4.6 + 8.0;
                     bar(x, 0.0, BRACKET_LINE, h / 2.0 - half);
                     bar(x, h / 2.0 + half, BRACKET_LINE, h / 2.0 - half);
                     rotated_text(&mut frame, caption, Point::new(x, h / 2.0), false, 14.0);
@@ -268,7 +285,7 @@ impl<M> canvas::Program<M> for Bracket {
             }
             Bracket::Around(caption) => {
                 let y = 9.0;
-                let half = caption.len() as f32 * 4.6 + 12.0;
+                let half = caption.chars().count() as f32 * 4.6 + 12.0;
                 bar(0.0, y, w / 2.0 - half, BRACKET_LINE);
                 bar(w / 2.0 + half, y, w / 2.0 - half, BRACKET_LINE);
                 for x in [0.0, w - BRACKET_LINE] {

@@ -98,6 +98,25 @@ impl FLOW8Controller {
             .filter(|b| crate::service::ble_protocol::level_byte_to_cc(*b) == cc)
     }
 
+    /// Position of a fader on the mixer's level scale, see `Fader`.
+    pub fn level(&self, source: u8, output: u8) -> u8 {
+        use crate::service::ble_protocol as proto;
+        let cc = if source == output {
+            crate::ble_sync::bus_for_output(output).map(|(idx, _)| self.buses[idx as usize].bus_strip.level)
+        } else {
+            self.channels.get(source as usize).and_then(|c| match output {
+                proto::OUT_MAIN => Some(c.channel_strip.level),
+                proto::OUT_MON1 => Some(c.sends.mon1),
+                proto::OUT_MON2 => Some(c.sends.mon2),
+                proto::OUT_FX1 => Some(c.sends.fx1),
+                proto::OUT_FX2 => Some(c.sends.fx2),
+                _ => None,
+            })
+        }
+        .unwrap_or(0);
+        self.exact_level(source, output, cc).unwrap_or_else(|| proto::level_cc_to_byte(cc))
+    }
+
     pub fn mark_all_synced(&mut self) {
         for ch in &mut self.channels {
             ch.mark_all_synced();

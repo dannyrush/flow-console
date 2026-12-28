@@ -328,6 +328,9 @@ pub enum BleEvent {
     EqBand { id: u8, band: u8, freq: u16, q: u8, value: u8 },
     LowCut { id: u8, on: bool, freq: u16 },
     Label { id: u8, icon: u16, name: String },
+    Phase { id: u8, on: bool },
+    /// Delay of an output in samples.
+    Delay { id: u8, samples: u32 },
     FxSetup { id: u8, values: [u8; 3], routes: [bool; 3] },
     FxTempo(u16),
     /// The output selected on the mixer itself.
@@ -379,6 +382,10 @@ fn decode_event(cmd: u8, p: &[u8]) -> Option<BleEvent> {
         proto::CMD_CHANNEL_GAIN => BleEvent::Gain { id: b(0)?, value: b(1)? },
         proto::CMD_CHANNEL_COMPRESSOR => BleEvent::Compressor { id: b(0)?, value: b(1)? },
         proto::CMD_CHANNEL_PHANTOM => BleEvent::Phantom { id: b(0)?, on: b(1)? & 1 != 0 },
+        proto::CMD_CHANNEL_PHASE => BleEvent::Phase { id: b(0)?, on: b(1)? & 1 != 0 },
+        proto::CMD_CHANNEL_DELAY => {
+            BleEvent::Delay { id: b(0)?, samples: u32::from_be_bytes([b(1)?, b(2)?, b(3)?, b(4)?]) }
+        }
         proto::CMD_CHANNEL_LIMITER => BleEvent::Limiter { id: b(0)?, value: b(1)? },
         // id, band, freq u16, q, gain
         proto::CMD_CHANNEL_PEQ | proto::CMD_CHANNEL_GEQ => {

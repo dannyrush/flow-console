@@ -1,5 +1,6 @@
 use core::fmt;
 
+use crate::lang::t;
 use super::channels::{BusIdx, ChannelId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,15 +38,15 @@ impl fmt::Display for Page {
         let text = match *self {
             Page::Mixer => "MIXER",
             Page::Stage => "STAGE",
-            Page::Channel(_) => "CHANNEL",
-            Page::Bus(_) => "BUS",
-            Page::Snapshots => "MIXER SNAPSHOTS",
-            Page::Routing => "ROUTING",
-            Page::Inputs => "CONFIGURE INPUTS",
-            Page::Fx => "FX SETTINGS",
-            Page::Eq => "EQ OVERVIEW",
-            Page::Sends => "SENDS OVERVIEW",
-            Page::Settings => "PREFERENCES",
+            Page::Channel(_) => t("CHANNEL"),
+            Page::Bus(_) => t("BUS"),
+            Page::Snapshots => t("MIXER SNAPSHOTS"),
+            Page::Routing => t("ROUTING"),
+            Page::Inputs => t("CONFIGURE INPUTS"),
+            Page::Fx => t("FX SETTINGS"),
+            Page::Eq => t("EQ OVERVIEW"),
+            Page::Sends => t("SENDS OVERVIEW"),
+            Page::Settings => t("PREFERENCES"),
         };
         write!(f, "{}", text)
     }
@@ -91,8 +92,8 @@ impl MixTarget {
             MixTarget::Main => "MAIN OUT",
             MixTarget::Mon1 => "MONITOR 1",
             MixTarget::Mon2 => "MONITOR 2",
-            MixTarget::Fx1 => "EFFECT 1",
-            MixTarget::Fx2 => "EFFECT 2",
+            MixTarget::Fx1 => t("EFFECT 1"),
+            MixTarget::Fx2 => t("EFFECT 2"),
         }
     }
 }

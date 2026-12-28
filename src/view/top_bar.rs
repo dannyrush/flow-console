@@ -1,4 +1,5 @@
 use super::icons::{icon, Icon};
+use crate::lang::{t, tf};
 use super::style::{self, BOLD, MASTER_WIDTH, PHONES_WIDTH};
 use crate::model::{
     flow8::FLOW8Controller,
@@ -50,7 +51,15 @@ pub fn view_top_bar(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
         .padding(0)
         .style(style::square(style::SIDEBAR_BG, style::WHITE));
 
-    let left = row![bt_button(controller), mode_switch(controller)]
+    let lock = button(container(icon(Icon::Lock, 17.0, 17.0, style::WHITE)).center(Fill))
+        .on_press(InterfaceMessage::Extra(Extra::Lock(true)))
+        .width(30)
+        .height(30)
+        .padding(0)
+        .style(style::round(style::BT_GREY));
+    let lock = tooltip(lock, tip_box(t("Lock the screen").to_string()), Position::Bottom);
+
+    let left = row![bt_button(controller), mode_switch(controller), lock]
         .spacing(8)
         .align_y(Center)
         .height(Fill)
@@ -82,11 +91,11 @@ pub fn view_top_bar(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
         .padding(0)
         .style(style::square(tab_color(controller.mix_target), style::STRIP_TEXT));
     let opens = match controller.mix_target {
-        MixTarget::Fx1 | MixTarget::Fx2 => "Open the effect settings",
-        _ => "Open EQ and limiter",
+        MixTarget::Fx1 | MixTarget::Fx2 => t("Open the effect settings"),
+        _ => t("Open EQ and limiter"),
     };
     let master_header = tooltip(master_header, tip_box(opens.to_string()), Position::Bottom);
-    let phones_header = container(centered_in("PHONES", 17.0, style::WHITE))
+    let phones_header = container(centered_in(t("PHONES"), 17.0, style::WHITE))
         .width(Length::Fixed(PHONES_WIDTH))
         .height(Fill)
         .style(style::bg(style::MENU_ITEM));
@@ -112,12 +121,12 @@ pub fn update_bar<'a>(version: [u32; 3]) -> Element<'a, InterfaceMessage> {
     let item = |label, message, background, color| {
         button(centered(label, 12.0)).on_press(message).width(110).height(24).padding(0).style(style::solid(background, color))
     };
-    let news = format!("FLOW Console {} is available", crate::updates::show(version));
+    let news = tf("FLOW Console {} is available", &[&crate::updates::show(version)]);
     container(
         row![
             text(news).size(14).font(BOLD).color(style::BLACK).width(Fill),
-            item("DOWNLOAD", InterfaceMessage::OpenDownload, style::BLACK, style::WHITE),
-            item("LATER", InterfaceMessage::Extra(Extra::UpdateLater), style::MENU_ITEM, style::WHITE),
+            item(t("DOWNLOAD"), InterfaceMessage::OpenDownload, style::BLACK, style::WHITE),
+            item(t("LATER"), InterfaceMessage::Extra(Extra::UpdateLater), style::MENU_ITEM, style::WHITE),
         ]
         .spacing(8)
         .align_y(Center),
@@ -167,14 +176,14 @@ fn bt_button(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
     };
 
     let tip = match controller.ble_status {
-        BleStatus::Connected => "Bluetooth connected — click to disconnect",
-        BleStatus::Scanning => "Scanning for FLOW 8 LE…",
-        BleStatus::Connecting => "Connecting to FLOW 8 LE…",
-        BleStatus::Authenticating => "Authenticating…",
-        BleStatus::WaitingForPair => "Waiting for PAIR APP on the mixer…",
-        BleStatus::Error => "Bluetooth error — click to retry",
-        BleStatus::Disconnected => "Bluetooth disconnected — click to connect",
-        BleStatus::Unavailable => "No Bluetooth adapter found",
+        BleStatus::Connected => t("Bluetooth connected — click to disconnect"),
+        BleStatus::Scanning => t("Scanning for FLOW 8 LE…"),
+        BleStatus::Connecting => t("Connecting to FLOW 8 LE…"),
+        BleStatus::Authenticating => t("Authenticating…"),
+        BleStatus::WaitingForPair => t("Waiting for PAIR APP on the mixer…"),
+        BleStatus::Error => t("Bluetooth error — click to retry"),
+        BleStatus::Disconnected => t("Bluetooth disconnected — click to connect"),
+        BleStatus::Unavailable => t("No Bluetooth adapter found"),
     };
 
     let mut btn = button(container(icon(Icon::Bluetooth, 20.0, 20.0, style::WHITE)).center(Fill))

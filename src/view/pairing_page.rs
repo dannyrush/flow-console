@@ -1,6 +1,7 @@
 //! Shown until the mixer is connected: searching, pairing, or what to check
 //! when it cannot be found.
 
+use crate::lang::{t, tf};
 use super::icons::{icon, Icon};
 use super::style::{self, BOLD};
 use crate::model::{flow8::FLOW8Controller, message::InterfaceMessage};
@@ -33,35 +34,35 @@ pub fn view_pairing(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
     let (color, title, steps): (_, _, &[&str]) = match controller.ble_status {
         BleStatus::WaitingForPair => (
             style::USB_BT_LINE,
-            format!("Waiting for pairing{dots}"),
+            tf("Waiting for pairing{}", &[&dots]),
             &[
-                "1.  On the FLOW 8, open the menu and turn on PAIR APP.",
-                "2.  Pairing finishes automatically (the mixer allows 60 s).",
-                "3.  This is needed once; the pairing is remembered.",
+                t("1.  On the FLOW 8, open the menu and turn on PAIR APP."),
+                t("2.  Pairing finishes automatically (the mixer allows 60 s)."),
+                t("3.  This is needed once; the pairing is remembered."),
             ],
         ),
         BleStatus::Unavailable => (
             style::BT_ERROR,
-            "Bluetooth is not available".into(),
-            &["Turn on Bluetooth on this computer, then start the program again."],
+            t("Bluetooth is not available").into(),
+            &[t("Turn on Bluetooth on this computer, then start the program again.")],
         ),
         BleStatus::Error | BleStatus::Disconnected => (
             style::BT_ERROR,
-            "FLOW 8 not found over Bluetooth".into(),
+            t("FLOW 8 not found over Bluetooth").into(),
             &[
-                "Check that the mixer is on and close to this computer,",
-                "and that the FLOW Mix app on your phone is closed.",
-                "The program keeps trying by itself.",
+                t("Check that the mixer is on and close to this computer,"),
+                t("and that the FLOW Mix app on your phone is closed."),
+                t("The program keeps trying by itself."),
             ],
         ),
         status => (
             style::USB_BT_LINE,
             match status {
-                BleStatus::Scanning => format!("Searching for FLOW 8{dots}"),
-                BleStatus::Authenticating => format!("Signing in to FLOW 8{dots}"),
-                _ => format!("Connecting to FLOW 8{dots}"),
+                BleStatus::Scanning => tf("Searching for FLOW 8{}", &[&dots]),
+                BleStatus::Authenticating => tf("Signing in to FLOW 8{}", &[&dots]),
+                _ => tf("Connecting to FLOW 8{}", &[&dots]),
             },
-            &["Make sure the mixer is on and the FLOW Mix app on your phone is closed."],
+            &[t("Make sure the mixer is on and the FLOW Mix app on your phone is closed.")],
         ),
     };
 
@@ -69,7 +70,7 @@ pub fn view_pairing(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
     let first_time = matches!(controller.ble_status, BleStatus::Error | BleStatus::Disconnected)
         || controller.ble_status == BleStatus::Scanning && !controller.extras.prefs.connected_before;
 
-    let steps = Column::with_children(steps.iter().map(|s| text(*s).size(16).color(style::OFF_WHITE).into()))
+    let steps = Column::with_children(steps.iter().map(|s| text(t(s)).size(16).color(style::OFF_WHITE).into()))
         .spacing(8)
         .align_x(Center);
     let mut content = column![
@@ -84,9 +85,9 @@ pub fn view_pairing(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
         content = content.push(Space::new().height(4)).push(
             container(
                 column![
-                    text("FIRST TIME WITH THIS COMPUTER?").size(14).font(BOLD).color(style::ACCENT_YELLOW),
-                    text("Open the menu on the FLOW 8 and turn on PAIR APP.").size(16).color(style::OFF_WHITE),
-                    text("The rest happens by itself. This is needed once.").size(16).color(style::OFF_WHITE),
+                    text(t("FIRST TIME WITH THIS COMPUTER?")).size(14).font(BOLD).color(style::ACCENT_YELLOW),
+                    text(t("Open the menu on the FLOW 8 and turn on PAIR APP.")).size(16).color(style::OFF_WHITE),
+                    text(t("The rest happens by itself. This is needed once.")).size(16).color(style::OFF_WHITE),
                 ]
                 .spacing(8)
                 .align_x(Center),
@@ -99,16 +100,16 @@ pub fn view_pairing(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
 
     let failed = matches!(controller.ble_status, BleStatus::Error | BleStatus::Disconnected);
     if failed {
-        content = content.push(wide("TRY NOW", InterfaceMessage::RetryConnection, style::ACCENT_YELLOW, style::STRIP_TEXT));
+        content = content.push(wide(t("TRY NOW"), InterfaceMessage::RetryConnection, style::ACCENT_YELLOW, style::STRIP_TEXT));
     }
     if controller.midi_conn.is_some() {
-        content = content.push(wide("Skip: USB only, no meters", InterfaceMessage::SkipPairing, style::PANEL_BG, style::WHITE));
+        content = content.push(wide(t("Skip: USB only, no meters"), InterfaceMessage::SkipPairing, style::PANEL_BG, style::WHITE));
     }
     if failed || controller.ble_status == BleStatus::Unavailable {
         content = content.push(
             row![
-                small("Copy log", InterfaceMessage::CopyDebugLog),
-                small("Save log", InterfaceMessage::SaveDebugLog)
+                small(t("Copy log"), InterfaceMessage::CopyDebugLog),
+                small(t("Save log"), InterfaceMessage::SaveDebugLog)
             ]
             .spacing(10),
         );

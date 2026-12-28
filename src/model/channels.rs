@@ -58,6 +58,8 @@ pub struct Channel {
     pub name_synced: bool,
     pub is_muted: bool,
     pub is_soloed: bool,
+    /// The signal is turned upside down.
+    pub phase: bool,
     pub mute_synced: bool,
     pub solo_synced: bool,
     pub phantom_pwr: PhantomPower,
@@ -78,6 +80,7 @@ impl Default for Channel {
             name_synced: false,
             is_muted: false,
             is_soloed: false,
+            phase: false,
             mute_synced: false,
             solo_synced: false,
             phantom_pwr: PhantomPower {
@@ -172,6 +175,10 @@ pub struct Bus {
     pub bus_type: BusType,
     pub bus_strip: BusStrip,
     pub nine_band_eq: NineBandEQ,
+    pub is_muted: bool,
+    pub is_soloed: bool,
+    /// In samples at 48 kHz; the effects have none.
+    pub delay: u32,
 }
 
 impl Default for Bus {
@@ -182,6 +189,9 @@ impl Default for Bus {
             bus_type: BusType::Main,
             bus_strip: BusStrip::default(),
             nine_band_eq: NineBandEQ::default(),
+            is_muted: false,
+            is_soloed: false,
+            delay: 0,
         }
     }
 }
@@ -388,6 +398,10 @@ impl Default for FourBandEQ {
 }
 
 impl FourBandEQ {
+    pub fn gains(&self) -> [u8; 4] {
+        [self.low, self.low_mid, self.hi_mid, self.hi]
+    }
+
     pub fn mark_all_synced(&mut self) {
         self.low_synced = true;
         self.low_mid_synced = true;

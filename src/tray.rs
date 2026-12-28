@@ -17,7 +17,7 @@ mod win {
     use std::sync::mpsc;
     use std::thread::JoinHandle;
     use std::time::Duration;
-    use windows::core::{w, PCWSTR};
+    use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
     };
@@ -232,9 +232,9 @@ mod win {
 
     unsafe fn show_menu(window: HWND) {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open FLOW Console"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, &HSTRING::from(crate::lang::t("Open FLOW Console")));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, &HSTRING::from(crate::lang::t("Exit")));
         let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);

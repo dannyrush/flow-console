@@ -28,6 +28,8 @@ pub fn match_midi_command(
         | InterfaceMessage::RetryConnection
         | InterfaceMessage::Disconnect
         | InterfaceMessage::Extra(_)
+        // Sent as one of the levels below when there is no Bluetooth.
+        | InterfaceMessage::Fader { .. }
         | InterfaceMessage::OpenManual
         | InterfaceMessage::OpenRepository | InterfaceMessage::OpenDownload
         | InterfaceMessage::OpenOriginal

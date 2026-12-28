@@ -1,6 +1,7 @@
 //! The 15 snapshots stored in the mixer with the reset tile, and the snapshots
 //! kept on this computer.
 
+use crate::lang::{t, tf};
 use super::form::{action, input_style, offline_hint, options};
 use super::style::{self, BOLD};
 use super::top_bar::centered_in;
@@ -39,13 +40,13 @@ fn tile(selected: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Styl
 pub fn view_snapshots(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
     let library = controller.extras.show_library;
     let tabs = options([
-        ("IN THE MIXER", !library, Some(extra(Extra::ShowLibrary(false)))),
-        ("ON THIS COMPUTER", library, Some(extra(Extra::ShowLibrary(true)))),
+        (t("IN THE MIXER"), !library, Some(extra(Extra::ShowLibrary(false)))),
+        (t("ON THIS COMPUTER"), library, Some(extra(Extra::ShowLibrary(true)))),
     ]);
     let scope = options(["CH", "FX", "MAIN", "MON", "ROUT"].into_iter().enumerate().map(|(i, name)| {
         (name, controller.extras.global.scope[i], can_edit(controller).then_some(extra(Extra::Scope(i))))
     }));
-    let bottom = row![text("WHAT TO LOAD").size(13).font(BOLD).color(style::WHITE), scope].spacing(14).align_y(Center);
+    let bottom = row![text(t("WHAT TO LOAD")).size(13).font(BOLD).color(style::WHITE), scope].spacing(14).align_y(Center);
 
     let page = Column::new()
         .push(tabs)
@@ -64,7 +65,7 @@ fn mixer_grid(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
         if i >= SNAPSHOT_COUNT {
             let armed = controller.reset_armed_at.is_some_and(|t| t.elapsed() < crate::RESET_CONFIRM);
             let (label, size, background, color) = if armed {
-                ("CLICK AGAIN TO RESET", 13.0, style::MUTE_RED, style::WHITE)
+                (t("CLICK AGAIN TO RESET"), 13.0, style::MUTE_RED, style::WHITE)
             } else {
                 ("RESET", 18.0, style::WHITE, style::STRIP_TEXT)
             };
@@ -82,7 +83,7 @@ fn mixer_grid(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
         let loaded = controller.extras.known && controller.extras.global.last_snapshot == slot && !name.is_empty();
         button(column![
             if loaded {
-                centered_in(format!("{:02}  LAST LOADED", i + 1), 14.0, style::METER_GREEN)
+                centered_in(tf("{}  LAST LOADED", &[&format!("{:02}", i + 1)]), 14.0, style::METER_GREEN)
             } else {
                 centered_in(format!("{:02}", i + 1), 18.0, style::WHITE)
             },
@@ -110,7 +111,7 @@ fn mixer_grid(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
 
 fn mixer_actions(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
     let Some(slot) = controller.extras.snapshot else {
-        return container(text("Click a snapshot to load, save, rename or delete it.").size(13).color(style::DIM_TEXT))
+        return container(text(t("Click a snapshot to load, save, rename or delete it.")).size(13).color(style::DIM_TEXT))
             .height(34)
             .center_x(Fill)
             .center_y(34)
@@ -126,16 +127,16 @@ fn mixer_actions(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> 
     let renamed = typed.is_some_and(|t| !t.trim().is_empty() && Some(t.trim()) != stored);
     row![
         text(format!("{:02}", slot + 1)).size(18).font(BOLD).color(style::ACCENT_YELLOW),
-        text_input("Name", typed.or(stored).unwrap_or(""))
+        text_input(t("Name"), typed.or(stored).unwrap_or(""))
             .on_input(|t| extra(Extra::SnapshotName(t)))
             .size(14)
             .padding(8)
             .width(Fill)
             .style(input_style),
-        action("LOAD", when(stored.is_some(), InterfaceMessage::LoadSnapshot(slot)), false, 84.0),
-        action(if saving { "OVERWRITE?" } else { "SAVE MIX" }, when(editable, extra(Extra::SnapshotSave)), saving, 108.0),
-        action("RENAME", when(editable && stored.is_some() && renamed, extra(Extra::SnapshotRename)), false, 90.0),
-        action(if deleting { "SURE?" } else { "DELETE" }, when(editable && stored.is_some(), extra(Extra::SnapshotDelete)), deleting, 84.0),
+        action(t("LOAD"), when(stored.is_some(), InterfaceMessage::LoadSnapshot(slot)), false, 84.0),
+        action(if saving { t("OVERWRITE?") } else { t("SAVE MIX") }, when(editable, extra(Extra::SnapshotSave)), saving, 108.0),
+        action(t("RENAME"), when(editable && stored.is_some() && renamed, extra(Extra::SnapshotRename)), false, 90.0),
+        action(if deleting { t("SURE?") } else { t("DELETE") }, when(editable && stored.is_some(), extra(Extra::SnapshotDelete)), deleting, 84.0),
     ]
     .spacing(8)
     .align_y(Center)
@@ -159,18 +160,18 @@ fn library_list(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
         );
     }
     if e.library.entries.is_empty() {
-        list = list.push(text("No snapshots on this computer yet. Type a name and store the present mix.").size(13).color(style::DIM_TEXT));
+        list = list.push(text(t("No snapshots on this computer yet. Type a name and store the present mix.")).size(13).color(style::DIM_TEXT));
     }
 
     let by_name = e.prefs.library_by_name;
     let top = row![
         container(options([
-            ("BY DATE", !by_name, Some(extra(Extra::LibrarySort(false)))),
+            (t("BY DATE"), !by_name, Some(extra(Extra::LibrarySort(false)))),
             ("A–Z", by_name, Some(extra(Extra::LibrarySort(true)))),
         ]))
         .width(220),
         Space::new().width(Fill),
-        action("IMPORT FILE…", Some(extra(Extra::LibraryImport)), false, 130.0),
+        action(t("IMPORT FILE…"), Some(extra(Extra::LibraryImport)), false, 130.0),
     ];
 
     let loading = picked.is_some_and(|p| e.is_armed(&Confirm::LibraryLoad(p.clone())));
@@ -178,16 +179,16 @@ fn library_list(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
     let on_pick = |allowed: bool, message: Extra| (allowed && picked.is_some()).then(|| extra(message));
     let named = !e.library_edit.trim().is_empty();
     let actions = row![
-        text_input("Name", &e.library_edit)
+        text_input(t("Name"), &e.library_edit)
             .on_input(|t| extra(Extra::LibraryName(t)))
             .size(14)
             .padding(8)
             .width(Fill)
             .style(input_style),
-        action("STORE MIX", (editable && named).then(|| extra(Extra::LibraryStore)), false, 104.0),
-        action(if loading { "REPLACE MIX?" } else { "LOAD" }, on_pick(editable, Extra::LibraryLoad), loading, 118.0),
-        action("RENAME", on_pick(named, Extra::LibraryRename), false, 90.0),
-        action(if deleting { "SURE?" } else { "DELETE" }, on_pick(true, Extra::LibraryDelete), deleting, 84.0),
+        action(t("STORE MIX"), (editable && named).then(|| extra(Extra::LibraryStore)), false, 104.0),
+        action(if loading { t("REPLACE MIX?") } else { t("LOAD") }, on_pick(editable, Extra::LibraryLoad), loading, 118.0),
+        action(t("RENAME"), on_pick(named, Extra::LibraryRename), false, 90.0),
+        action(if deleting { t("SURE?") } else { t("DELETE") }, on_pick(true, Extra::LibraryDelete), deleting, 84.0),
     ]
     .spacing(8);
 

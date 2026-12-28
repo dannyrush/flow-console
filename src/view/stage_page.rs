@@ -2,9 +2,10 @@
 //! to the selected bus, where the user placed it, plus tap tempo, the bus
 //! master column and the mode for rearranging the knobs.
 
+use crate::lang::t;
 use super::controls::{Held, Knob, KnobLook, Pointer};
 use super::icons::{icon, Icon};
-use super::mixer_page::{is_usb_bt, level_text, master_column, number_label, phones_column, target_level, target_message, type_label};
+use super::mixer_page::{is_usb_bt, level_text, fader_message, master_column, number_label, phones_column, type_label};
 use super::style::{self, MASTER_WIDTH, PHONES_WIDTH};
 use super::top_bar::{centered, centered_in, TOP_BAR_GAP, TOP_BAR_HEIGHT};
 use crate::ble_sync::output_for_bus;
@@ -69,7 +70,7 @@ pub fn view_stage(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage>
 /// Replaces the top bar while the knobs are being arranged.
 pub fn edit_bar<'a>() -> Element<'a, InterfaceMessage> {
     column![
-        container(centered_in("DRAG ELEMENTS TO REARRANGE. TAP TO EDIT.", 17.0, style::WHITE))
+        container(centered_in(t("DRAG ELEMENTS TO REARRANGE. TAP TO EDIT."), 17.0, style::WHITE))
             .width(Fill)
             .height(Length::Fixed(TOP_BAR_HEIGHT))
             .style(style::bg(style::TOPBAR_BG)),
@@ -79,7 +80,7 @@ pub fn edit_bar<'a>() -> Element<'a, InterfaceMessage> {
 }
 
 fn align_column<'a>() -> Element<'a, InterfaceMessage> {
-    let face = column![icon(Icon::Grid, 54.0, 54.0, style::WHITE), container(centered("GRID ALIGN", 15.0)).height(24)]
+    let face = column![icon(Icon::Grid, 54.0, 54.0, style::WHITE), container(centered(t("GRID ALIGN"), 15.0)).height(24)]
         .spacing(10)
         .align_x(Center);
     let align = button(container(face).center(Fill))
@@ -128,11 +129,11 @@ fn board(controller: &FLOW8Controller, area: Size) -> Element<'_, InterfaceMessa
     let brown = iced::Color::from_rgb8(0x7A, 0x52, 0x08);
     let done = framed(
         if !editing {
-            "EDIT".into()
+            t("EDIT").into()
         } else if overlapping(&layout, area) {
-            "OVERLAP".into()
+            t("OVERLAP").into()
         } else {
-            "DONE".into()
+            t("DONE").into()
         },
         if !editing {
             Some(InterfaceMessage::Extra(Extra::StageEdit))
@@ -147,7 +148,7 @@ fn board(controller: &FLOW8Controller, area: Size) -> Element<'_, InterfaceMessa
         if editing { style::STRIP_TEXT } else { brown },
         style::BLACK,
     );
-    let tap = super::widgets::hint(tap, "Tap here in time to set the tempo of FX 2");
+    let tap = super::widgets::hint(tap, t("Tap here in time to set the tempo of FX 2"));
     layers
         .push(column![Space::new().height(Fill), row![tap, Space::new().width(Fill), done]])
         .into()
@@ -156,23 +157,23 @@ fn board(controller: &FLOW8Controller, area: Size) -> Element<'_, InterfaceMessa
 fn knob(controller: &FLOW8Controller, i: usize) -> Element<'_, InterfaceMessage> {
     let target = controller.mix_target;
     let ch = &controller.channels[i];
-    let (value, _) = target_level(ch, target);
-    let exact = controller.exact_level(ch.id, output_for_bus(target.bus_index()), value);
+    let output = output_for_bus(target.bus_index());
+    let level = controller.level(ch.id, output);
     let usb = is_usb_bt(ch);
     let look = KnobLook {
         disc: if usb { style::USB_BT_BLUE } else { style::PANEL_BG },
         track: style::BLACK,
         detail: if !controller.extras.input_active(i) {
-            "INACTIVE".into()
+            t("INACTIVE").into()
         } else if controller.extras.prefs.show_decibel {
-            level_text(value, exact)
+            level_text(level)
         } else {
             String::new()
         },
         foot: if usb { "BT/USB".into() } else { number_label(ch) },
     };
     let name = if ch.name.is_empty() { type_label(ch).to_string() } else { ch.name.clone() };
-    Knob::level(value, exact, name, target_message(target, ch.id))
+    Knob::level(level, name, fader_message(ch.id, output))
         .look(look)
         .meter(controller.meters.channels[i])
         .reduction(controller.meters.reduction[i])
