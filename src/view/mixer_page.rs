@@ -141,15 +141,15 @@ fn channel_strip<'a>(
     let target = controller.mix_target;
     let ch = channel.id;
 
-    // ── Label band ──
+    // ── Label band (opens the channel view) ──
     let band_bg = if usb { style::USB_BT_BLUE } else { style::LABEL_BAND };
     let band_fg = if usb { style::WHITE } else { style::STRIP_TEXT };
-    let band = container(centered_in(type_label(channel), 13.0, band_fg))
+    let band = button(centered(type_label(channel), 13.0))
+        .on_press(InterfaceMessage::NavigateTo(Page::Channel(ch)))
         .width(Fill)
-        .height(Length::Fixed(STRIP_HEADER_BAND))
-        .center_x(Fill)
-        .center_y(Length::Fixed(STRIP_HEADER_BAND))
-        .style(style::bg(band_bg));
+        .height(STRIP_HEADER_BAND)
+        .padding(0)
+        .style(style::square(band_bg, band_fg));
 
     // ── Black header: number (opens the channel view), name, pan wedge ──
     let header_bg = if usb { style::USB_BT_BLUE_DARK } else { style::BLACK };
@@ -242,22 +242,34 @@ fn channel_strip<'a>(
     column![band, header, fader_area].width(Fill).height(Fill).into()
 }
 
-/// Two buttons of the same size, filling the strip.
+const BUTTON_HEIGHT: f32 = 30.0;
+const BUTTON_GAP: f32 = 6.0;
+
+/// Room below every fader, the same in all columns so that their scales line up.
+fn below_fader(controller: &FLOW8Controller) -> f32 {
+    if controller.extras.prefs.show_mute {
+        2.0 * BUTTON_HEIGHT + BUTTON_GAP
+    } else {
+        BUTTON_HEIGHT
+    }
+}
+
+/// Two buttons of the same size, one below the other, filling the strip.
 fn mute_solo(channel: &Channel) -> Element<'_, InterfaceMessage> {
     let off = Color::from_rgb8(0x55, 0x55, 0x55);
     let toggle = |label, message, on: bool, color, text_color| {
-        button(centered(label, 11.0))
+        button(centered(label, 13.0))
             .on_press(message)
-            .width(Length::FillPortion(1))
-            .height(24)
+            .width(Fill)
+            .height(BUTTON_HEIGHT)
             .padding(0)
             .style(if on { style::solid(color, text_color) } else { style::solid(off, style::WHITE) })
     };
-    row![
+    column![
         toggle("MUTE", InterfaceMessage::Mute(channel.id, channel.is_muted), channel.is_muted, style::MUTE_RED, style::WHITE),
         toggle("SOLO", InterfaceMessage::Solo(channel.id, channel.is_soloed), channel.is_soloed, style::SOLO_YELLOW, style::BLACK),
     ]
-    .spacing(5)
+    .spacing(BUTTON_GAP)
     .padding([0, 7])
     .width(Fill)
     .into()
@@ -277,8 +289,7 @@ pub fn phones_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
             .height(Fill)
             .padding(iced::Padding { top: 12.0, bottom: 12.0, left: 6.0, right: 4.0 }),
         text(shown).size(12).font(BOLD).color(style::WHITE),
-        // As high as the button below the fader next to it.
-        Space::new().height(24),
+        Space::new().height(below_fader(controller)),
     ]
     .align_x(Center)
     .spacing(6)
@@ -336,11 +347,11 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
 
     let detail_btn = button(centered(
         if matches!(target, MixTarget::Fx1 | MixTarget::Fx2) { "FX SETTINGS" } else { "EQ / LIMITER" },
-        11.0,
+        13.0,
     ))
     .on_press(detail)
     .width(Fill)
-    .height(24)
+    .height(below_fader(controller))
     .padding(0)
     .style(style::solid(style::MENU_ITEM, style::WHITE));
 

@@ -66,17 +66,26 @@ pub fn view_top_bar(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
             .width(Length::FillPortion(1))
             .height(Fill)
             .padding(0);
-        tabs = tabs.push(match (selected, target) {
-            (true, MixTarget::Main) => tab.style(style::solid(style::WHITE, style::STRIP_TEXT)),
-            (true, _) => tab.style(style::solid(style::TAB_SELECTED, color)),
-            (false, _) => tab.style(style::ghost(style::TOPBAR_BG, color)),
+        tabs = tabs.push(if selected {
+            tab.style(style::solid(style::BLACK, color))
+        } else {
+            tab.style(style::ghost(style::TOPBAR_BG, color))
         });
     }
 
-    let master_header = container(centered_in(controller.mix_target.master_label(), 17.0, style::STRIP_TEXT))
+    // Opens the same page as the button below the fader of this output.
+    let output = controller.buses[controller.mix_target.bus_index() as usize].index;
+    let master_header = button(centered(controller.mix_target.master_label(), 17.0))
+        .on_press(InterfaceMessage::NavigateTo(Page::Bus(output)))
         .width(Length::Fixed(MASTER_WIDTH))
         .height(Fill)
-        .style(style::bg(tab_color(controller.mix_target)));
+        .padding(0)
+        .style(style::square(tab_color(controller.mix_target), style::STRIP_TEXT));
+    let opens = match controller.mix_target {
+        MixTarget::Fx1 | MixTarget::Fx2 => "Open the effect settings",
+        _ => "Open EQ and limiter",
+    };
+    let master_header = tooltip(master_header, tip_box(opens.to_string()), Position::Bottom);
     let phones_header = container(centered_in("PHONES", 17.0, style::WHITE))
         .width(Length::Fixed(PHONES_WIDTH))
         .height(Fill)
