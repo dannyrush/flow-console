@@ -80,6 +80,11 @@ jobs:
       - name: Tests
         run: cargo test --release --target ${{ matrix.target }}
 
+      # GitHub may refuse when others asked too often from the same address.
+      - name: Look for new versions
+        continue-on-error: true
+        run: cargo test --release --target ${{ matrix.target }} updates -- --ignored
+
       - name: Start the demo (Linux)
         if: runner.os == 'Linux'
         env:

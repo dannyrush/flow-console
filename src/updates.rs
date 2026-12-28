@@ -114,8 +114,28 @@ fn read_answer(json: &[u8]) -> Option<Version> {
     parse(answer.get("tag_name")?.as_str()?)
 }
 
-/// Uses the curl that comes with Windows 10+, macOS and most of Linux.
+/// Uses the curl that comes with Windows 10+ and macOS. Linux may only have wget.
 fn latest() -> Option<Version> {
+    let answer = match ask(curl()) {
+        Err(e) if cfg!(not(windows)) && e.kind() == std::io::ErrorKind::NotFound => ask(wget()),
+        answer => answer,
+    };
+    match answer {
+        Ok(json) => {
+            let version = read_answer(&json);
+            log_debug!("[APP] Latest release: {}", version.map_or("not understood".into(), show));
+            version
+        }
+        Err(e) => {
+            log_warn!("[APP] Could not look for a new version: {}", e);
+            None
+        }
+    }
+}
+
+const ACCEPT: &str = "Accept: application/vnd.github+json";
+
+fn curl() -> Command {
     let mut curl = if cfg!(windows) {
         let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
         Command::new(std::path::Path::new(&windows).join("System32").join("curl.exe"))
@@ -124,28 +144,30 @@ fn latest() -> Option<Version> {
     };
     // -q: the user's own curl settings do not matter here.
     curl.args(["-q", "-sS", "--fail", "--max-time", "15", "--max-filesize", "1000000", "--proto", "=https"])
-        .args(["--user-agent", "flow-console", "--header", "Accept: application/vnd.github+json", API])
-        .stdin(Stdio::null());
+        .args(["--user-agent", "flow-console", "--header", ACCEPT, API]);
+    curl
+}
+
+fn wget() -> Command {
+    let mut wget = Command::new("wget");
+    wget.args(["--no-config", "-nv", "-O", "-", "--timeout=15", "--tries=1", "--max-redirect=0"])
+        .args(["--user-agent=flow-console", "--header", ACCEPT, API]);
+    wget
+}
+
+/// What the program prints.
+fn ask(mut program: Command) -> std::io::Result<Vec<u8>> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        curl.creation_flags(CREATE_NO_WINDOW);
+        program.creation_flags(CREATE_NO_WINDOW);
     }
-    match curl.output() {
-        Ok(out) if out.status.success() => {
-            let version = read_answer(&out.stdout);
-            log_debug!("[APP] Latest release: {}", version.map_or("not understood".into(), show));
-            version
-        }
-        Ok(out) => {
-            log_warn!("[APP] Could not look for a new version: {}", String::from_utf8_lossy(&out.stderr).trim());
-            None
-        }
-        Err(e) => {
-            log_warn!("[APP] Could not look for a new version: {}", e);
-            None
-        }
+    let out = program.stdin(Stdio::null()).output()?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()))
     }
 }
 
@@ -186,5 +208,13 @@ mod tests {
     #[ignore]
     fn github_knows_the_latest_release() {
         assert!(latest().expect("an answer") >= [1, 0, 1]);
+    }
+
+    /// Needs the internet, too.
+    #[test]
+    #[ignore]
+    #[cfg(target_os = "linux")]
+    fn wget_does_instead_of_curl() {
+        assert!(read_answer(&ask(wget()).unwrap()).expect("an answer") >= [1, 0, 1]);
     }
 }

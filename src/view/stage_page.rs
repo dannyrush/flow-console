@@ -2,7 +2,7 @@
 //! to the selected bus, where the user placed it, plus tap tempo, the bus
 //! master column and the mode for rearranging the knobs.
 
-use super::controls::{Knob, KnobLook};
+use super::controls::{Held, Knob, KnobLook, Pointer};
 use super::icons::{icon, Icon};
 use super::mixer_page::{is_usb_bt, level_text, master_column, number_label, phones_column, target_level, target_message, type_label};
 use super::style::{self, MASTER_WIDTH, PHONES_WIDTH};
@@ -187,6 +187,7 @@ struct Editor {
 }
 
 struct Grab {
+    held: Held,
     knob: usize,
     /// From the pointer to the centre of the knob.
     offset: iced::Vector,
@@ -206,10 +207,10 @@ impl canvas::Program<InterfaceMessage> for Editor {
 
     fn update(&self, state: &mut Option<Grab>, event: &Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Action<InterfaceMessage>> {
         let area = bounds.size();
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let p = cursor.position_in(bounds)?;
+        match Pointer::read(state.as_ref().map(|grab| grab.held), event, bounds, cursor) {
+            Some(Pointer::Press(held, p)) => {
                 *state = self.knob_at(p, area).map(|knob| Grab {
+                    held,
                     knob,
                     offset: centre(self.layout[knob], self.d, area) - p,
                     start: p,
@@ -217,9 +218,8 @@ impl canvas::Program<InterfaceMessage> for Editor {
                 });
                 Some(Action::capture())
             }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+            Some(Pointer::Move(p)) => {
                 let grab = state.as_mut()?;
-                let p = cursor.position()? - iced::Vector::new(bounds.x, bounds.y);
                 grab.moved |= p.distance(grab.start) > DRAG_START;
                 if !grab.moved {
                     return Some(Action::capture());
@@ -229,7 +229,7 @@ impl canvas::Program<InterfaceMessage> for Editor {
                 let place = [(to.x / area.width).clamp(0.0, 1.0), (to.y / area.height).clamp(0.0, 1.0)];
                 Some(Action::publish(InterfaceMessage::Extra(Extra::StageMove(grab.knob, place))).and_capture())
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Some(Pointer::Release) => {
                 let grab = state.take()?;
                 Some(if grab.moved {
                     Action::capture()
@@ -237,8 +237,10 @@ impl canvas::Program<InterfaceMessage> for Editor {
                     Action::publish(InterfaceMessage::NavigateTo(Page::Channel(grab.knob as u8))).and_capture()
                 })
             }
-            Event::Mouse(mouse::Event::WheelScrolled { .. }) if cursor.is_over(bounds) => Some(Action::capture()),
-            _ => None,
+            None => {
+                let wheel = matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }));
+                (wheel && cursor.is_over(bounds)).then(Action::capture)
+            }
         }
     }
 

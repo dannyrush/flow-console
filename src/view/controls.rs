@@ -4,6 +4,7 @@
 //!
 //! All controls share the same interaction model:
 //! * click / drag to set the value (grabbing a fader cap keeps its offset),
+//!   with the mouse or a finger; several fingers can move several controls,
 //! * mouse wheel for fine steps,
 //! * double-click to reset to the default value.
 
@@ -12,6 +13,7 @@ use crate::service::ble_protocol::{level_byte_to_cc, level_cc_to_byte};
 use iced::{
     alignment,
     mouse::{self, ScrollDelta},
+    touch::{self, Finger},
     widget::canvas::{self, path::Arc, Action, Event, Frame, Geometry, LineCap, Path, Stroke},
     Color, Element, Length, Pixels, Point, Radians, Rectangle, Renderer, Size, Theme,
 };
@@ -36,9 +38,59 @@ pub struct MeterReading {
     pub peak: f32,
 }
 
+/// What holds a control.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Held {
+    Mouse,
+    Finger(Finger),
+}
+
+/// What the mouse or a finger does to a control; points count from its corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pointer {
+    Press(Held, Point),
+    Move(Point),
+    Release,
+}
+
+impl Pointer {
+    /// Only the mouse or the finger that holds the control moves and releases it.
+    pub fn read(held: Option<Held>, event: &Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Self> {
+        let local = |p: Point| Point::new(p.x - bounds.x, p.y - bounds.y);
+        match *event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                Some(Self::Press(Held::Mouse, cursor.position_in(bounds)?))
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if held == Some(Held::Mouse) => {
+                Some(Self::Move(local(cursor.position()?)))
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if held == Some(Held::Mouse) => Some(Self::Release),
+            Event::Touch(touch::Event::FingerPressed { id, position }) if held.is_none() => {
+                // The cursor is only where the last finger is, but it is not
+                // available at all under something that covers the control.
+                cursor.position()?;
+                bounds.contains(position).then(|| Self::Press(Held::Finger(id), local(position)))
+            }
+            Event::Touch(touch::Event::FingerMoved { id, position }) if held == Some(Held::Finger(id)) => {
+                Some(Self::Move(local(position)))
+            }
+            Event::Touch(touch::Event::FingerLifted { id, .. } | touch::Event::FingerLost { id, .. })
+                if held == Some(Held::Finger(id)) =>
+            {
+                Some(Self::Release)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Travel after which a press is a drag and not half of a double click.
+const DRAGGED: f32 = 6.0;
+
 #[derive(Default)]
 pub struct DragState {
-    dragging: bool,
+    held: Option<Held>,
+    pressed: Point,
     grab_offset: f32,
     start_pos: f32,
     start_value: f32,
@@ -81,6 +133,21 @@ impl CapGlide {
 }
 
 impl DragState {
+    fn pointer(&mut self, event: &Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Pointer> {
+        let pointer = Pointer::read(self.held, event, bounds, cursor)?;
+        match pointer {
+            Pointer::Press(held, p) => {
+                self.held = Some(held);
+                self.pressed = p;
+            }
+            // Two quick drags must not reset the value.
+            Pointer::Move(p) if p.distance(self.pressed) > DRAGGED => self.last_click = None,
+            Pointer::Move(_) => {}
+            Pointer::Release => self.held = None,
+        }
+        Some(pointer)
+    }
+
     /// Registers a click and returns true when it completes a double-click.
     fn click(&mut self) -> bool {
         let now = Instant::now();
@@ -315,17 +382,10 @@ where
         cursor: mouse::Cursor,
     ) -> Option<Action<M>> {
         let g = self.geometry(bounds.size());
-        match event {
-            Event::Window(iced::window::Event::RedrawRequested(now)) => {
-                if state.dragging {
-                    return None;
-                }
-                state.cap.step(self.position, *now).then(Action::request_redraw)
-            }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let p = cursor.position_in(bounds)?;
+        match state.pointer(event, bounds, cursor) {
+            Some(Pointer::Press(_, p)) => {
                 if state.click() && !self.steady {
-                    state.dragging = false;
+                    state.held = None;
                     return Some(Action::publish((self.on_change)(self.default)).and_capture());
                 }
                 let cap_y = self.position_to_y(&g, state.cap.shown.unwrap_or(self.position));
@@ -334,7 +394,6 @@ where
                 } else {
                     0.0
                 };
-                state.dragging = true;
                 if self.steady || fineness() < 1.0 {
                     // No jump: the cap moves slowly from where it is.
                     state.start_pos = p.y;
@@ -350,10 +409,8 @@ where
                     Action::capture()
                 })
             }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
-                let p = cursor.position()?;
+            Some(Pointer::Move(Point { y, .. })) => {
                 // The cap follows the pointer exactly, also between two values.
-                let y = p.y - bounds.y;
                 let position = if self.steady || fineness() < 1.0 {
                     let travel = (state.start_pos - y) / (g.bottom - g.top) * TRAVEL;
                     (state.start_value + travel * fineness()).clamp(0.0, TRAVEL)
@@ -368,16 +425,18 @@ where
                     Action::request_redraw().and_capture()
                 })
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
-                state.dragging = false;
-                Some(Action::capture())
-            }
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
-                let steps = wheel_steps(delta);
-                let v = clamp_u8(self.value as f32 + steps, 0, self.max);
-                self.changes(v).then(|| Action::publish((self.on_change)(v)).and_capture())
-            }
-            _ => None,
+            Some(Pointer::Release) => Some(Action::capture()),
+            None => match event {
+                Event::Window(iced::window::Event::RedrawRequested(now)) if state.held.is_none() => {
+                    state.cap.step(self.position, *now).then(Action::request_redraw)
+                }
+                Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                    let steps = wheel_steps(delta);
+                    let v = clamp_u8(self.value as f32 + steps, 0, self.max);
+                    self.changes(v).then(|| Action::publish((self.on_change)(v)).and_capture())
+                }
+                _ => None,
+            },
         }
     }
 
@@ -454,7 +513,7 @@ where
     }
 
     fn mouse_interaction(&self, state: &DragState, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
-        if state.dragging {
+        if state.held.is_some() {
             mouse::Interaction::Grabbing
         } else if cursor.is_over(bounds) {
             mouse::Interaction::Grab
@@ -544,29 +603,25 @@ where
                 Action::capture()
             })
         };
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let p = cursor.position_in(bounds)?;
+        match state.pointer(event, bounds, cursor) {
+            Some(Pointer::Press(_, p)) => {
                 if state.click() {
-                    state.dragging = false;
+                    state.held = None;
                     return publish(64);
                 }
-                state.dragging = true;
                 publish(self.x_to_value(bounds.width, p.x))
             }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
-                let p = cursor.position()?;
-                publish(self.x_to_value(bounds.width, p.x - bounds.x))
+            Some(Pointer::Move(p)) => {
+                publish(self.x_to_value(bounds.width, p.x))
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
-                state.dragging = false;
-                Some(Action::capture())
-            }
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
-                let v = clamp_u8(self.value as f32 + wheel_steps(delta) * 2.0, 0, 127);
-                (v != self.value).then(|| Action::publish((self.on_change)(v)).and_capture())
-            }
-            _ => None,
+            Some(Pointer::Release) => Some(Action::capture()),
+            None => match event {
+                Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                    let v = clamp_u8(self.value as f32 + wheel_steps(delta) * 2.0, 0, 127);
+                    (v != self.value).then(|| Action::publish((self.on_change)(v)).and_capture())
+                }
+                _ => None,
+            },
         }
     }
 
@@ -603,7 +658,7 @@ where
     }
 
     fn mouse_interaction(&self, state: &DragState, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
-        if state.dragging || cursor.is_over(bounds) {
+        if state.held.is_some() || cursor.is_over(bounds) {
             mouse::Interaction::ResizingHorizontally
         } else {
             mouse::Interaction::default()
@@ -767,40 +822,36 @@ where
                 Action::capture()
             })
         };
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let p = cursor.position_in(bounds)?;
+        match state.pointer(event, bounds, cursor) {
+            Some(Pointer::Press(_, p)) => {
                 if state.click() {
-                    state.dragging = false;
+                    state.held = None;
                     return publish(self.default);
                 }
-                state.dragging = true;
                 state.start_pos = p.y;
                 state.start_value = self.turn();
                 state.angle = (p.y - bounds.height / 2.0).atan2(p.x - bounds.width / 2.0);
                 Some(Action::capture())
             }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
-                let p = cursor.position()?;
+            Some(Pointer::Move(p)) => {
                 if CIRCULAR.load(Ordering::Relaxed) {
-                    let angle = (p.y - bounds.center_y()).atan2(p.x - bounds.center_x());
+                    let angle = (p.y - bounds.height / 2.0).atan2(p.x - bounds.width / 2.0);
                     let turn = state.start_value + sweep_between(state.angle, angle) * fineness();
                     state.start_value = turn.clamp(0.0, 1.0);
                     state.angle = angle;
                     return publish(self.value_at(state.start_value));
                 }
-                let dy = state.start_pos - (p.y - bounds.y);
+                let dy = state.start_pos - p.y;
                 publish(self.value_at(state.start_value + dy / 180.0 * fineness()))
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
-                state.dragging = false;
-                Some(Action::capture())
-            }
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
-                let v = clamp_u8(self.value as f32 + wheel_steps(delta), self.min, self.max);
-                self.changes(v).then(|| Action::publish((self.on_change)(v)).and_capture())
-            }
-            _ => None,
+            Some(Pointer::Release) => Some(Action::capture()),
+            None => match event {
+                Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                    let v = clamp_u8(self.value as f32 + wheel_steps(delta), self.min, self.max);
+                    self.changes(v).then(|| Action::publish((self.on_change)(v)).and_capture())
+                }
+                _ => None,
+            },
         }
     }
 
@@ -869,7 +920,7 @@ where
     fn mouse_interaction(&self, state: &DragState, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
         if !self.enabled {
             mouse::Interaction::default()
-        } else if state.dragging || cursor.is_over(bounds) {
+        } else if state.held.is_some() || cursor.is_over(bounds) {
             mouse::Interaction::ResizingVertically
         } else {
             mouse::Interaction::default()
@@ -937,35 +988,31 @@ where
                 Action::capture()
             })
         };
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let p = cursor.position_in(bounds)?;
+        match state.pointer(event, bounds, cursor) {
+            Some(Pointer::Press(_, p)) => {
                 let band = self.band_at(size, p.x);
                 if state.click() && state.band == band {
-                    state.dragging = false;
+                    state.held = None;
                     return publish(band, EQ_FLAT);
                 }
                 state.band = band;
                 let node_y = self.value_to_y(size, self.values[band] as f32);
                 state.grab_offset = if (p.y - node_y).abs() <= self.node_radius(size) { p.y - node_y } else { 0.0 };
-                state.dragging = true;
                 publish(band, self.y_to_value(size, p.y - state.grab_offset))
             }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
-                let p = cursor.position()?;
-                publish(state.band, self.y_to_value(size, p.y - bounds.y - state.grab_offset))
+            Some(Pointer::Move(p)) => {
+                publish(state.band, self.y_to_value(size, p.y - state.grab_offset))
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
-                state.dragging = false;
-                Some(Action::capture())
-            }
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                let p = cursor.position_in(bounds)?;
-                let band = self.band_at(size, p.x);
-                let v = clamp_u8(self.values[band] as f32 + wheel_steps(delta), 0, 127);
-                (v != self.values[band]).then(|| Action::publish((self.on_change)(band, v)).and_capture())
-            }
-            _ => None,
+            Some(Pointer::Release) => Some(Action::capture()),
+            None => match event {
+                Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                    let p = cursor.position_in(bounds)?;
+                    let band = self.band_at(size, p.x);
+                    let v = clamp_u8(self.values[band] as f32 + wheel_steps(delta), 0, 127);
+                    (v != self.values[band]).then(|| Action::publish((self.on_change)(band, v)).and_capture())
+                }
+                _ => None,
+            },
         }
     }
 
@@ -1052,7 +1099,7 @@ where
     }
 
     fn mouse_interaction(&self, state: &DragState, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
-        if state.dragging {
+        if state.held.is_some() {
             mouse::Interaction::Grabbing
         } else if cursor.is_over(bounds) {
             mouse::Interaction::Pointer
@@ -1143,6 +1190,68 @@ mod tests {
         let moved = Event::Mouse(mouse::Event::CursorMoved { position: Point::new(56.0, 39.0) });
         let action = canvas::Program::update(&fader, &mut state, &moved, bounds, at(39.0)).unwrap();
         assert!(action.into_inner().0.is_none_or(|v| v.abs_diff(fader.value) <= 1));
+    }
+
+    #[test]
+    fn every_finger_moves_its_own_fader() {
+        type Update = Option<Action<u8>>;
+        let fader = || Fader { steady: false, ..steady(64, |v| v) };
+        let bounds = |x: f32| Rectangle::new(Point::new(x, 50.0), Size::new(112.0, 400.0));
+        let (left, right) = (fader(), fader());
+        let (mut a, mut b) = (DragState::default(), DragState::default());
+        // Both fingers arrive together: the cursor is where the last one is.
+        let cursor = mouse::Cursor::Available(Point::new(260.0, 300.0));
+        let mut both = |event: touch::Event| -> (Update, Update) {
+            let event = Event::Touch(event);
+            (
+                canvas::Program::update(&left, &mut a, &event, bounds(0.0), cursor),
+                canvas::Program::update(&right, &mut b, &event, bounds(200.0), cursor),
+            )
+        };
+        let sent = |u: Update| u.and_then(|a| a.into_inner().0);
+        let (one, two) = (Finger(1), Finger(2));
+
+        let (l, r) = both(touch::Event::FingerPressed { id: one, position: Point::new(56.0, 400.0) });
+        assert!(l.is_some() && r.is_none());
+        let (l, r) = both(touch::Event::FingerPressed { id: two, position: Point::new(256.0, 300.0) });
+        assert!(l.is_none() && r.is_some());
+        // Moves only its own fader, also when it slides over the other one.
+        let (l, r) = both(touch::Event::FingerMoved { id: one, position: Point::new(256.0, 50.0) });
+        assert_eq!(sent(l), Some(127));
+        assert!(r.is_none());
+        let (l, r) = both(touch::Event::FingerMoved { id: two, position: Point::new(256.0, 450.0) });
+        assert!(l.is_none());
+        assert_eq!(sent(r), Some(0));
+        // A finger that was lifted no longer moves anything.
+        let (l, r) = both(touch::Event::FingerLifted { id: one, position: Point::new(56.0, 50.0) });
+        assert!(l.is_some() && r.is_none());
+        let (l, _) = both(touch::Event::FingerMoved { id: one, position: Point::new(56.0, 200.0) });
+        assert!(l.is_none());
+    }
+
+    #[test]
+    fn fingers_do_not_reach_covered_controls_or_reset_by_accident() {
+        let fader = Fader { steady: false, default: 99, ..steady(64, |v| v) };
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(112.0, 400.0));
+        let mut state = DragState::default();
+        let at = |y: f32| Point::new(56.0, y);
+        let mut touch = |event, cursor| {
+            canvas::Program::update(&fader, &mut state, &Event::Touch(event), bounds, cursor).and_then(|a: Action<u8>| a.into_inner().0)
+        };
+        let here = mouse::Cursor::Available(at(100.0));
+        let id = Finger(7);
+        assert_eq!(touch(touch::Event::FingerPressed { id, position: at(100.0) }, mouse::Cursor::Unavailable), None);
+        assert_eq!(touch(touch::Event::FingerMoved { id, position: at(0.0) }, here), None);
+        // Two quick drags: the second one must not jump to the default.
+        for y in [100.0, 150.0] {
+            assert_ne!(touch(touch::Event::FingerPressed { id, position: at(y) }, here), Some(99));
+            touch(touch::Event::FingerMoved { id, position: at(y + 50.0) }, here);
+            touch(touch::Event::FingerLifted { id, position: at(y + 50.0) }, here);
+        }
+        // A double tap does.
+        touch(touch::Event::FingerPressed { id, position: at(300.0) }, here);
+        touch(touch::Event::FingerLifted { id, position: at(300.0) }, here);
+        assert_eq!(touch(touch::Event::FingerPressed { id, position: at(300.0) }, here), Some(99));
     }
 
     #[test]
