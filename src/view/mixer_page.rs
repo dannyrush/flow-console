@@ -245,15 +245,6 @@ fn channel_strip<'a>(
 const BUTTON_HEIGHT: f32 = 30.0;
 const BUTTON_GAP: f32 = 6.0;
 
-/// Room below every fader, the same in all columns so that their scales line up.
-fn below_fader(controller: &FLOW8Controller) -> f32 {
-    if controller.extras.prefs.show_mute {
-        2.0 * BUTTON_HEIGHT + BUTTON_GAP
-    } else {
-        BUTTON_HEIGHT
-    }
-}
-
 /// Two buttons of the same size, one below the other, filling the strip.
 fn mute_solo(channel: &Channel) -> Element<'_, InterfaceMessage> {
     let off = Color::from_rgb8(0x55, 0x55, 0x55);
@@ -289,7 +280,6 @@ pub fn phones_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
             .height(Fill)
             .padding(iced::Padding { top: 12.0, bottom: 12.0, left: 6.0, right: 4.0 }),
         text(shown).size(12).font(BOLD).color(style::WHITE),
-        Space::new().height(below_fader(controller)),
     ]
     .align_x(Center)
     .spacing(6)
@@ -310,7 +300,6 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
     let output = output_for_bus(target.bus_index());
     let exact = controller.exact_level(output, output, bus.bus_strip.level);
 
-    let detail = InterfaceMessage::NavigateTo(Page::Bus(bus_idx));
     let logo = |kind, height: f32, background, color| {
         button(container(icon(kind, height * 1.7, height, color)).center(Fill))
             .on_press(InterfaceMessage::NavigateTo(Page::Bus(bus_idx)))
@@ -345,16 +334,6 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
     let bars = if target == MixTarget::Main { 2 } else { 1 };
     let meters = controller.meters.output[..bars].to_vec();
 
-    let detail_btn = button(centered(
-        if matches!(target, MixTarget::Fx1 | MixTarget::Fx2) { "FX SETTINGS" } else { "EQ / LIMITER" },
-        13.0,
-    ))
-    .on_press(detail)
-    .width(Fill)
-    .height(below_fader(controller))
-    .padding(0)
-    .style(style::solid(style::MENU_ITEM, style::WHITE));
-
     let body = Column::new()
         .push(
             container(fader(
@@ -377,7 +356,6 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
             .spacing(2)
             .align_y(Center),
         )
-        .push(container(detail_btn).padding([0, 12]))
         .align_x(Center)
         .spacing(6)
         .padding(iced::Padding { bottom: 8.0, ..iced::Padding::ZERO });

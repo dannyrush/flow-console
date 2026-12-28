@@ -73,7 +73,7 @@ pub fn view_top_bar(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
         });
     }
 
-    // Opens the same page as the button below the fader of this output.
+    // The way to the EQ, limiter or effect of this output.
     let output = controller.buses[controller.mix_target.bus_index() as usize].index;
     let master_header = button(centered(controller.mix_target.master_label(), 17.0))
         .on_press(InterfaceMessage::NavigateTo(Page::Bus(output)))
