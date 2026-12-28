@@ -5,7 +5,7 @@
 use super::icons::{icon, Icon};
 use super::controls::{fader, pan_wedge, steady_fader};
 use super::style::{self, BOLD, MASTER_WIDTH, PHONES_WIDTH, STRIP_HEADER_AREA, STRIP_HEADER_BAND};
-use super::top_bar::{centered, centered_in, tab_color, tip_box};
+use super::top_bar::{centered, tab_color, tip_box};
 use crate::ble_sync::output_for_bus;
 use crate::extras::{can_edit, phones_solo, Extra};
 use crate::lang::{t, tf};
@@ -148,31 +148,35 @@ fn channel_strip<'a>(
     let target = controller.mix_target;
     let ch = channel.id;
 
-    // ── Label band (opens the channel view) ──
+    // ── Band with the name, or else the type of the input (opens the channel view) ──
     let band_bg = if usb { style::USB_BT_BLUE } else { style::LABEL_BAND };
     let band_fg = if usb { style::WHITE } else { style::STRIP_TEXT };
-    let band = button(centered(type_label(channel), 13.0))
+    let name = channel.name.trim();
+    let face: Element<_> = if !name.is_empty() {
+        // Long names take two lines, and no word is broken in a narrow window.
+        let word = name.split_whitespace().map(|w| w.chars().count()).max().unwrap_or(0);
+        let size = match (word, name.chars().count()) {
+            (11.., _) => 11,
+            (8.., _) | (_, 11..) => 13,
+            _ => 16,
+        };
+        let name = text(name).size(size).font(BOLD).line_height(1.1).center().wrapping(text::Wrapping::WordOrGlyph);
+        container(name).center(Fill).padding([0, 4]).clip(true).into()
+    } else if usb {
+        container(icon(Icon::UsbBluetooth, 76.0, 24.0, style::WHITE)).center(Fill).into()
+    } else {
+        centered(type_label(channel), 16.0)
+    };
+    let band = button(face)
         .on_press(InterfaceMessage::NavigateTo(Page::Channel(ch)))
         .width(Fill)
         .height(STRIP_HEADER_BAND)
         .padding(0)
         .style(style::square(band_bg, band_fg));
+    let band = tooltip(band, tip_box(t("Open channel (gain, EQ, comp…)").to_string()), Position::Bottom);
 
-    // ── Black header: number (opens the channel view), name, pan wedge ──
+    // ── Black header: pan wedge and marks ──
     let header_bg = if usb { style::USB_BT_BLUE_DARK } else { style::BLACK };
-    let face: Element<_> = if usb {
-        container(icon(Icon::UsbBluetooth, 76.0, 24.0, style::WHITE)).center(Fill).into()
-    } else {
-        centered_in(number_label(channel), 28.0, tab_color(target))
-    };
-    let number = button(face)
-        .on_press(InterfaceMessage::NavigateTo(Page::Channel(ch)))
-        .width(Fill)
-        .height(34)
-        .padding(0)
-        .style(style::ghost(header_bg, style::WHITE));
-    let number = tooltip(number, tip_box(t("Open channel (gain, EQ, comp…)").to_string()), Position::Bottom);
-
     let mut info = row![].spacing(4).align_y(Center).height(16);
     if channel.phantom_pwr.is_on {
         info = info.push(
@@ -187,9 +191,6 @@ fn channel_strip<'a>(
     if let Some(other) = controller.extras.partner(ch) {
         info = info.push(text(format!("{}+{}", ch.min(other) + 1, ch.max(other) + 1)).size(11).font(BOLD).color(style::ACCENT_YELLOW));
     }
-    if !channel.name.is_empty() {
-        info = info.push(text(&channel.name).size(12).color(style::DIM_TEXT));
-    }
 
     let strip = &channel.channel_strip;
     let pan = tooltip(
@@ -198,7 +199,7 @@ fn channel_strip<'a>(
             move |v| InterfaceMessage::Balance(ch, v),
             Color::TRANSPARENT,
             if usb { style::PAN_GREY } else { pan_colors(target) },
-            24.0,
+            38.0,
         ),
         tip_box(if target == MixTarget::Main {
             tf("Pan {}", &[&format_pan(strip.balance)])
@@ -214,10 +215,10 @@ fn channel_strip<'a>(
         info = info.push(text(t("INACTIVE")).size(11).font(BOLD).color(style::UNSYNCED));
     }
 
-    let header = container(column![number, pan, container(info).center_x(Fill)].spacing(3).align_x(Center))
+    let header = container(column![pan, container(info).center_x(Fill)].spacing(4).align_x(Center))
         .width(Fill)
         .height(Length::Fixed(STRIP_HEADER_AREA))
-        .padding([4, 4])
+        .padding([6, 4])
         .style(style::bg(header_bg));
 
     // ── Fader area ──
@@ -235,8 +236,12 @@ fn channel_strip<'a>(
     };
     let text_color = if usb { style::WHITE } else { style::STRIP_TEXT };
 
+    // The number is in the corner above the scale, where the fader is empty.
+    let number = if usb { String::new() } else { number_label(channel) };
+    let number = container(text(number).size(20).font(BOLD).color(text_color)).padding([4, 7]);
+
     let fader_area = container(
-        column![
+        column![iced::widget::stack![
             container(with_dot(
                 fader(
                     level,
@@ -250,7 +255,8 @@ fn channel_strip<'a>(
             ))
             .height(Fill)
             .padding(iced::Padding { top: 12.0, bottom: 0.0, left: 7.0, right: 7.0 }),
-        ]
+            number,
+        ]]
         .push(controller.extras.prefs.show_mute.then(|| {
             mute_solo([
                 Some(("MUTE", channel.is_muted, Some(InterfaceMessage::Mute(ch, channel.is_muted)))),

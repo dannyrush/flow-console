@@ -27,7 +27,7 @@ The Bluetooth button in the top bar shows the connection: blue is connected, yel
 
 The tabs at the top choose the layer that the channel faders control: **MAIN**, **MON1**, **MON2**, **FX1** or **FX2**. The fader of that bus is on the right, next to the **PHONES** fader.
 
-Click a header to open its page: the one above a channel (**MIC**, **COMBO**, **LINE**, USB/Bluetooth) for its settings, the coloured one at the top right for the EQ and limiter of the output or for the effect.
+Click a header to open its page: the one above a channel for its settings (it shows the name you gave the channel, or else **MIC**, **COMBO** or **LINE**), the coloured one at the top right for the EQ and limiter of the output or for the effect.
 
 On a touch screen, faders and knobs follow your fingers, several at once. Tap twice to reset a control.
 

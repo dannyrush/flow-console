@@ -31,8 +31,8 @@ pub const MASTER_WIDTH: f32 = 164.0;
 /// Headphone column at the right edge.
 pub const PHONES_WIDTH: f32 = 112.0;
 /// Height of the label band + black header area above the faders.
-pub const STRIP_HEADER_BAND: f32 = 22.0;
-pub const STRIP_HEADER_AREA: f32 = 92.0;
+pub const STRIP_HEADER_BAND: f32 = 44.0;
+pub const STRIP_HEADER_AREA: f32 = 70.0;
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color {

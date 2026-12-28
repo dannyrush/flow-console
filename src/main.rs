@@ -181,6 +181,13 @@ fn demo_variant(controller: &mut FLOW8Controller) {
                 Extra::Phase(0)
             }
             "pl" | "de" | "es" | "fr" => Extra::Language(lang::Lang::from_code(variant)),
+            "names" => {
+                for (ch, name) in [(0, "VOCAL"), (1, "VOCAL 2"), (2, "ACOUSTIC GUITAR"), (4, "KEYBOARD")] {
+                    controller.channels[ch].name = name.into();
+                }
+                controller.channels[1].phantom_pwr.is_on = true;
+                Extra::Pair(0, true)
+            }
             "nomute" => Extra::Toggle(Pref::ShowMute),
             "known" => {
                 controller.extras.prefs.connected_before = true;

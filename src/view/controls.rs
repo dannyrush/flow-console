@@ -355,11 +355,6 @@ const REDUCTION_ROOM: f32 = 6.0;
 /// Part of the meter height the line fills at most.
 const REDUCTION_SHARE: f32 = 0.5;
 const TICK_GAP: f32 = 6.0;
-/// The outline of the cap at 0 dB: distance from the cap, half of the opening
-/// at the line, and radius of the corners.
-const OUTLINE_GAP: f32 = 4.0;
-const OUTLINE_OPEN: f32 = 5.0;
-const OUTLINE_RADIUS: f32 = 5.0;
 const LABEL_ROOM: f32 = 21.0;
 /// Height of the level below the track.
 const CAPTION_ROOM: f32 = 22.0;
@@ -499,17 +494,11 @@ where
         let mut frame = Frame::new(renderer, bounds.size());
         let g = self.geometry(bounds.size());
 
-        // Scale lines on both sides of the track; next to the outline of the
-        // 0 dB position only their outer ends.
-        let zero = self.position_to_y(&g, LEVEL_0_DB as f32);
-        let outline = Size::new(g.cap.width / 2.0 + OUTLINE_GAP, g.cap.height / 2.0 + OUTLINE_GAP);
+        // Scale lines on both sides of the track.
         let mut line = |position: f32, color: Color, h: f32| {
             let y = self.position_to_y(&g, position);
-            let beside = (y - zero).abs() > 1.0 && (y - zero).abs() < outline.height + 3.0;
-            let from = if beside { outline.width + 3.0 } else { TICK_GAP };
-            let length = TICK_GAP + g.tick_len - from;
-            for x in [g.track_x - from - length, g.track_x + from] {
-                frame.fill_rectangle(Point::new(x, y - h / 2.0), Size::new(length, h), color);
+            for x in [g.track_x - TICK_GAP - g.tick_len, g.track_x + TICK_GAP] {
+                frame.fill_rectangle(Point::new(x, y - h / 2.0), Size::new(g.tick_len, h), color);
             }
         };
         for (from, to, step) in SCALE_STEPS {
@@ -519,18 +508,6 @@ where
         }
         for (db, _) in SCALE {
             line(scale_position(db), self.tick_color, 2.0);
-        }
-        // The cap fits into this outline at 0 dB; it is open at the line.
-        for side in [-1.0, 1.0] {
-            let half = Path::new(|p| {
-                let (left, right) = (g.track_x - outline.width, g.track_x + outline.width);
-                let (open, edge) = (zero + side * OUTLINE_OPEN, zero + side * outline.height);
-                p.move_to(Point::new(left, open));
-                p.arc_to(Point::new(left, edge), Point::new(g.track_x, edge), OUTLINE_RADIUS);
-                p.arc_to(Point::new(right, edge), Point::new(right, open), OUTLINE_RADIUS);
-                p.line_to(Point::new(right, open));
-            });
-            frame.stroke(&half, Stroke::default().with_color(self.tick_color).with_width(2.0));
         }
 
         // Track.
