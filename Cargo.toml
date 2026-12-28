@@ -1,6 +1,6 @@
 [package]
 name = "flow-console"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2021"
 authors = ["Damian Zbroiński (dannyrush)", "Abel Rocha Espinosa <abel.espinosa@alumni.usp.br>"]
 rust-version = "1.85"
@@ -14,7 +14,7 @@ btleplug = "0.11"
 chrono = "0.4"
 iced = { version = "^0.14", features = ["tokio", "canvas"] }
 hostname = "0.4"
-image = "^0.25.1"
+image = { version = "^0.25.1", default-features = false, features = ["ico"] }
 midir = { version = "^0.10.0", features = ["winrt"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tokio-stream = "0.1"
@@ -43,9 +43,6 @@ name = "FLOW Console"
 identifier = "io.github.dannyrush.flow-console"
 osx_minimum_system_version = "10.11"
 icon = ["./resources/icon.ico"]
-
-[dev-dependencies]
-bacon = "^2.18.2"
 
 [build-dependencies]
 winresource = "0.1.17"
