@@ -243,6 +243,8 @@ pub struct Fader<F> {
     dynamics: Dynamics,
     /// Clicks never move the cap, it only follows a drag or the wheel.
     steady: bool,
+    /// The level, written below the track.
+    caption: String,
 }
 
 /// Long-throw fader. `position` is the exact level byte when the mixer has
@@ -252,8 +254,8 @@ pub fn fader<'a, M: 'a, F>(
     value: u8,
     position: Option<u8>,
     on_change: F,
+    caption: String,
     cap_line: Color,
-    tick_color: Color,
     label_color: Color,
     (meters, dynamics): (Vec<Option<MeterReading>>, Dynamics),
 ) -> Element<'a, M>
@@ -267,11 +269,12 @@ where
         default: UNITY_CC,
         on_change,
         cap_line,
-        tick_color,
+        tick_color: style::WHITE,
         label_color,
         meters,
         dynamics,
         steady: false,
+        caption,
     })
     .width(Length::Fill)
     .height(Length::Fill)
@@ -292,16 +295,17 @@ fn steady<F>(position: u8, on_change: F) -> Fader<F> {
         meters: Vec::new(),
         dynamics: Dynamics::default(),
         steady: true,
+        caption: String::new(),
     }
 }
 
 /// Fader for the headphones: a click or double click must never make them
 /// suddenly loud.
-pub fn steady_fader<'a, M: 'a, F>(position: u8, on_change: F) -> Element<'a, M>
+pub fn steady_fader<'a, M: 'a, F>(position: u8, caption: String, on_change: F) -> Element<'a, M>
 where
     F: Fn(u8) -> M + 'a,
 {
-    canvas::Canvas::new(steady(position, on_change)).width(Length::Fill).height(Length::Fill).into()
+    canvas::Canvas::new(Fader { caption, ..steady(position, on_change) }).width(Length::Fill).height(Length::Fill).into()
 }
 
 /// CC value that corresponds to 0 dB on a -70..+10 dB linear scale.
@@ -326,6 +330,10 @@ const REDUCTION_ROOM: f32 = 6.0;
 const REDUCTION_SHARE: f32 = 0.5;
 const TICK_GAP: f32 = 6.0;
 const LABEL_ROOM: f32 = 24.0;
+/// Height of the level below the track.
+const CAPTION_ROOM: f32 = 22.0;
+/// Half the width of the longest one.
+const CAPTION_HALF: f32 = 27.0;
 
 impl<F> Fader<F> {
     /// Whether `v` has to be sent. The mixer also has levels just above zero
@@ -346,16 +354,27 @@ impl<F> Fader<F> {
         let labels = meter_x >= 2.0 * half + LABEL_ROOM;
         // Centred in the strip unless the numbers or the meter need the room.
         let right = meter_x - if labels { LABEL_ROOM } else { 4.0 };
-        let margin = cap.height / 2.0 + 2.0;
+        // The headphone fader has a smaller cap than the output next to it,
+        // but the same travel, so that their scales line up.
+        let tallest = if self.steady { Size::new(46.0, (46.0 * 1.55f32).min(bounds.height * 0.22)) } else { cap };
+        let margin = tallest.height / 2.0 + 2.0;
         FaderGeometry {
             track_x: (bounds.width / 2.0).min(right - half).max(half),
             top: margin,
-            bottom: bounds.height - margin,
+            bottom: bounds.height - self.caption_room() - margin,
             cap,
             tick_len,
             labels,
             meter_x,
             meter_w,
+        }
+    }
+
+    fn caption_room(&self) -> f32 {
+        if self.caption.is_empty() {
+            0.0
+        } else {
+            CAPTION_ROOM
         }
     }
 
@@ -384,6 +403,11 @@ where
         let g = self.geometry(bounds.size());
         match state.pointer(event, bounds, cursor) {
             Some(Pointer::Press(_, p)) => {
+                if p.y > bounds.height - self.caption_room() {
+                    // The number is not a part of the fader.
+                    state.held = None;
+                    return None;
+                }
                 if state.click() && !self.steady {
                     state.held = None;
                     return Some(Action::publish((self.on_change)(self.default)).and_capture());
@@ -490,6 +514,11 @@ where
                 let at = Point::new((left + g.meter_x - REDUCTION_ROOM) / 2.0, self.position_to_y(&g, position as f32));
                 label(&mut frame, name, at, 11.0, self.label_color);
             }
+        }
+
+        if !self.caption.is_empty() {
+            let at = Point::new(g.track_x.max(CAPTION_HALF), bounds.height - CAPTION_ROOM / 2.0);
+            label(&mut frame, self.caption.as_str(), at, 12.0, self.label_color);
         }
 
         // Meter bar(s).
@@ -1127,6 +1156,7 @@ mod tests {
             meters: vec![None],
             dynamics: Dynamics::default(),
             steady: false,
+            caption: String::new(),
         };
         let g = f.geometry(Size::new(120.0, 400.0));
         let middle = (g.top + g.bottom) / 2.0;
@@ -1227,6 +1257,18 @@ mod tests {
         assert!(l.is_some() && r.is_none());
         let (l, _) = both(touch::Event::FingerMoved { id: one, position: Point::new(56.0, 200.0) });
         assert!(l.is_none());
+    }
+
+    #[test]
+    fn clicking_the_number_does_not_move_the_fader() {
+        let fader = Fader { steady: false, caption: "0.0 dB".into(), ..steady(191, |v| v) };
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(112.0, 400.0));
+        let mut state = DragState::default();
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let at = |y: f32| mouse::Cursor::Available(Point::new(56.0, y));
+        assert!(canvas::Program::update(&fader, &mut state, &press, bounds, at(390.0)).is_none());
+        assert!(state.held.is_none());
+        assert!(canvas::Program::update(&fader, &mut state, &press, bounds, at(300.0)).is_some());
     }
 
     #[test]

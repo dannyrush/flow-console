@@ -132,6 +132,15 @@ fn unsynced_dot<'a>(synced: bool) -> Element<'a, InterfaceMessage> {
     }
 }
 
+/// A fader with the dot of `unsynced_dot` in its lower left corner.
+fn with_dot(fader: Element<'_, InterfaceMessage>, synced: bool) -> Element<'_, InterfaceMessage> {
+    let mut layers = iced::widget::Stack::new().push(fader);
+    if !synced {
+        layers = layers.push(container(unsynced_dot(false)).align_bottom(Fill));
+    }
+    layers.into()
+}
+
 fn channel_strip<'a>(
     controller: &'a FLOW8Controller,
     channel: &'a Channel,
@@ -223,12 +232,20 @@ fn channel_strip<'a>(
 
     let fader_area = container(
         column![
-            container(fader(value, exact, target_message(target, ch), cap_line, style::WHITE, text_color, (vec![meter], controller.meters.dynamics(index))))
-                .height(Fill)
-                .padding([12, 7]),
-            row![unsynced_dot(synced && channel.mute_synced && channel.solo_synced), text(shown_level(controller, value, exact)).size(12).font(BOLD).color(text_color)]
-                .spacing(2)
-                .align_y(Center),
+            container(with_dot(
+                fader(
+                    value,
+                    exact,
+                    target_message(target, ch),
+                    shown_level(controller, value, exact),
+                    cap_line,
+                    text_color,
+                    (vec![meter], controller.meters.dynamics(index)),
+                ),
+                synced && channel.mute_synced && channel.solo_synced,
+            ))
+            .height(Fill)
+            .padding(iced::Padding { top: 12.0, bottom: 0.0, left: 7.0, right: 7.0 }),
         ]
         .push(controller.extras.prefs.show_mute.then(|| mute_solo(channel)))
         .align_x(Center)
@@ -276,14 +293,12 @@ pub fn phones_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
         .center_y(Length::Fixed(STRIP_HEADER_BAND + STRIP_HEADER_AREA))
         .style(style::bg(style::MASTER_HEADER_BG));
     let body = column![
-        container(steady_fader(known.unwrap_or(0), |v| InterfaceMessage::Extra(Extra::Phones(v))))
+        container(steady_fader(known.unwrap_or(0), shown, |v| InterfaceMessage::Extra(Extra::Phones(v))))
             .height(Fill)
-            .padding(iced::Padding { top: 12.0, bottom: 12.0, left: 6.0, right: 4.0 }),
-        text(shown).size(12).font(BOLD).color(style::WHITE),
+            .padding(iced::Padding { top: 12.0, bottom: 0.0, left: 6.0, right: 4.0 }),
     ]
     .align_x(Center)
-    .spacing(6)
-    .padding(iced::Padding { bottom: 8.0, ..iced::Padding::ZERO });
+    .padding(iced::Padding { bottom: 4.0, ..iced::Padding::ZERO });
     row![
         container(Space::new().width(2).height(Fill)).style(style::bg(style::APP_BG)),
         column![top, container(body).width(Fill).height(Fill).style(style::bg(style::MASTER_BG))].width(Fill),
@@ -336,29 +351,23 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
 
     let body = Column::new()
         .push(
-            container(fader(
-                bus.bus_strip.level,
-                exact,
-                move |v| InterfaceMessage::BusLevel(bus_idx, bus_id, v),
-                cap_color(target),
-                style::WHITE,
-                style::WHITE,
-                (meters, controller.meters.dynamics(7)),
+            container(with_dot(
+                fader(
+                    bus.bus_strip.level,
+                    exact,
+                    move |v| InterfaceMessage::BusLevel(bus_idx, bus_id, v),
+                    shown_level(controller, bus.bus_strip.level, exact),
+                    cap_color(target),
+                    style::WHITE,
+                    (meters, controller.meters.dynamics(7)),
+                ),
+                bus.bus_strip.level_synced && (!bus.has_balance() || bus.bus_strip.balance_synced),
             ))
             .height(Fill)
-            .padding([12, 12]),
-        )
-        .push(
-            row![
-                unsynced_dot(bus.bus_strip.level_synced && (!bus.has_balance() || bus.bus_strip.balance_synced)),
-                text(shown_level(controller, bus.bus_strip.level, exact)).size(12).font(BOLD).color(style::WHITE)
-            ]
-            .spacing(2)
-            .align_y(Center),
+            .padding(iced::Padding { top: 12.0, bottom: 0.0, left: 12.0, right: 12.0 }),
         )
         .align_x(Center)
-        .spacing(6)
-        .padding(iced::Padding { bottom: 8.0, ..iced::Padding::ZERO });
+        .padding(iced::Padding { bottom: 4.0, ..iced::Padding::ZERO });
 
     column![
         top,
