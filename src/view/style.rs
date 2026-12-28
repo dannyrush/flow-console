@@ -129,6 +129,8 @@ pub fn rounded_bg(color: Color, radius: impl Into<Radius>) -> impl Fn(&Theme) ->
 // ── Buttons ───────────────────────────────────────────────────────────
 fn flat(background: Color, text: Color, border: Option<Color>, status: button::Status) -> button::Style {
     let background = match status {
+        // White cannot get any lighter.
+        button::Status::Hovered if background.r.min(background.g).min(background.b) > 0.9 => lighten(background, -0.16),
         button::Status::Hovered => lighten(background, 0.08),
         button::Status::Pressed => darken(background, 0.08),
         _ => background,
@@ -215,5 +217,18 @@ pub fn darken(c: Color, amount: f32) -> Color {
         g: (c.g - amount).max(0.0),
         b: (c.b - amount).max(0.0),
         a: c.a,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buttons_of_every_colour_react_to_the_pointer() {
+        for color in [LABEL_BAND, STRIP_LIGHT, USB_BT_BLUE, SIDEBAR_BG, MON_GREEN, ACCENT_YELLOW] {
+            let look = |status| square(color, BLACK)(&Theme::Dark, status).background;
+            assert_ne!(look(button::Status::Hovered), look(button::Status::Active), "{color:?}");
+        }
     }
 }

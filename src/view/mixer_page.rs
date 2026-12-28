@@ -177,7 +177,7 @@ fn channel_strip<'a>(
 
     // ── Black header: pan wedge and marks ──
     let header_bg = if usb { style::USB_BT_BLUE_DARK } else { style::BLACK };
-    let mut info = row![].spacing(4).align_y(Center).height(16);
+    let mut info = row![].spacing(4).align_y(Center).height(15);
     if channel.phantom_pwr.is_on {
         info = info.push(
             container(text("48V").size(10).font(BOLD).color(style::WHITE))
@@ -215,10 +215,12 @@ fn channel_strip<'a>(
         info = info.push(text(t("INACTIVE")).size(11).font(BOLD).color(style::UNSYNCED));
     }
 
-    let header = container(column![pan, container(info).center_x(Fill)].spacing(4).align_x(Center))
+    // The wedge stays in the middle; the marks use the free edge below it.
+    let marks = container(info).center_x(Fill).align_bottom(Fill);
+    let header = container(iced::widget::stack![container(pan).center(Fill), marks])
         .width(Fill)
         .height(Length::Fixed(STRIP_HEADER_AREA))
-        .padding([6, 4])
+        .padding([1, 4])
         .style(style::bg(header_bg));
 
     // ── Fader area ──
