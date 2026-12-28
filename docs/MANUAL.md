@@ -27,6 +27,10 @@ The Bluetooth button in the top bar shows the connection: blue is connected, yel
 
 The tabs at the top choose the layer that the channel faders control: **MAIN**, **MON1**, **MON2**, **FX1** or **FX2**. The fader of that bus is on the right, next to the **PHONES** fader.
 
+Click a header to open its page: the one above a channel (**MIC**, **COMBO**, **LINE**, USB/Bluetooth) for its settings, the coloured one at the top right for the EQ and limiter of the output or for the effect.
+
+On a touch screen, faders and knobs follow your fingers, several at once. Tap twice to reset a control.
+
 * Drag a fader to move it. The mouse wheel moves it in small steps.
 * Click the name of a channel or bus to open its page.
 * The meters show the signal of the inputs, MAIN, MON1, MON2, FX1 and FX2. They follow the mixer with a short delay, because the mixer only reports levels a few times per second.
