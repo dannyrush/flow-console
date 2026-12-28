@@ -21,6 +21,8 @@ pub fn match_midi_command(
     match *message {
         InterfaceMessage::NavigateTo(_)
         | InterfaceMessage::CloseRequested(_)
+        | InterfaceMessage::WindowResized(..)
+        | InterfaceMessage::WindowSize(..)
         | InterfaceMessage::ShowWindow(_)
         | InterfaceMessage::SelectMixTarget(_)
         | InterfaceMessage::ToggleBle

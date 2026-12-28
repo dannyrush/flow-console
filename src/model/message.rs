@@ -7,6 +7,9 @@ use super::page::{MixTarget, Page};
 pub enum InterfaceMessage {
     NavigateTo(Page),
     CloseRequested(iced::window::Id),
+    WindowResized(iced::window::Id, iced::Size),
+    /// The size of the window and whether it fills the screen.
+    WindowSize(iced::Size, bool),
     ShowWindow(Option<iced::window::Id>),
     SelectMixTarget(MixTarget),
     ToggleBle,

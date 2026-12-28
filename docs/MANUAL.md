@@ -32,7 +32,7 @@ Click a header to open its page: the one above a channel for its settings (it sh
 On a touch screen, faders and knobs follow your fingers, several at once. Tap twice to reset a control.
 
 * **MUTE** and **SOLO** below MAIN, MON1 and MON2 switch the output in the mixer. The mixer has neither for the headphones, so there the program does it: MUTE turns the level down and back up, SOLO mutes MAIN, MON1 and MON2 and switches them back on afterwards.
-* With **FX1** or **FX2** selected, **MUTE** below a channel takes only this effect off the channel: it turns the send down and back up. The channel itself keeps playing. **TAP** below the fader of FX2 sets the tempo of its delays and echoes: tap it in time.
+* With **FX1** or **FX2** selected, **MUTE FX** below a channel takes only this effect off the channel: it turns the send down and back up. The channel itself keeps playing. **TAP** below the fader of FX2 sets the tempo of its delays and echoes: tap it in time.
 * The lock at the top locks the screen: everything stays visible, nothing reacts to the mouse or to touch. Hold the yellow field at the top left for a second to unlock it.
 * Drag a fader to move it. It stops at every step the mixer knows and holds for a moment at 0 dB. The mouse wheel moves it in small steps.
 * Click the name of a channel or bus to open its page.
@@ -87,6 +87,8 @@ To make closing the window quit the program, set **Closing the window** to **EXI
 **Start with Windows** in PREFERENCES starts the program after you sign in, with only the icon next to the clock. It connects to the mixer by itself.
 
 **New versions:** once a day the program asks GitHub whether a newer release exists and shows a yellow bar with **DOWNLOAD** and **LATER**. It only opens the download page, it installs nothing by itself, and it sends nothing about you or your mixer. To stop it, set **Look for new versions** to **OFF** in PREFERENCES.
+
+The program opens again with the size the window had, also when it filled the screen.
 
 Only one copy runs at a time. Starting the program again shows the window that is already open.
 

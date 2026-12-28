@@ -264,7 +264,7 @@ fn channel_strip<'a>(
                 // Only this effect of the channel, not the channel itself.
                 let off = level == 0 && controller.extras.send_off(ch, output).is_some();
                 let message = (level > 0 || off).then_some(InterfaceMessage::Extra(Extra::SendMute(ch, output)));
-                return hint(mute_solo([Some(("MUTE", off, message)), None]), t("Mutes this effect on the channel, not the channel itself"));
+                return hint(mute_solo([Some(("MUTE FX", off, message)), None]), t("Mutes this effect on the channel, not the channel itself"));
             }
             mute_solo([
                 Some(("MUTE", channel.is_muted, Some(InterfaceMessage::Mute(ch, channel.is_muted)))),

@@ -35,6 +35,10 @@ pub struct Prefs {
     pub look_for_updates: bool,
     /// A mixer has been connected before, so pairing needs no explaining.
     pub connected_before: bool,
+    /// Size of the window when it does not fill the screen; none before the
+    /// first change.
+    pub window: Option<[f32; 2]>,
+    pub maximized: bool,
     pub stage_layout: StageLayout,
     /// Inputs 1 + 2 and 3 + 4 move together.
     pub pairs: [bool; 2],
@@ -62,6 +66,8 @@ impl Default for Prefs {
             close_to_tray: true,
             look_for_updates: true,
             connected_before: false,
+            window: None,
+            maximized: false,
             stage_layout: STAGE_GRID,
             pairs: [false; 2],
             eq_off: Vec::new(),
@@ -101,6 +107,12 @@ pub fn write_file(path: &Path, content: &str) -> std::io::Result<()> {
 }
 
 impl Prefs {
+    /// Only for a look before the program starts; `load` deals with problems.
+    pub fn peek(dir: &Path) -> Self {
+        let content = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    }
+
     pub fn load(dir: &Path) -> Self {
         let file = dir.join(FILE_NAME);
         let mut prefs: Prefs = match std::fs::read_to_string(&file) {
@@ -156,8 +168,10 @@ mod tests {
         assert_eq!(p.stage_layout, STAGE_GRID);
         p.finer_sliders = true;
         p.stage_layout[3] = [0.9, 0.4];
+        p.window = Some([1300.0, 700.5]);
         p.save();
         assert_eq!(Prefs::load(&dir), p);
+        assert_eq!(Prefs::peek(&dir).window, p.window);
         // A file from another version, or a damaged one, must not stop the program.
         std::fs::write(dir.join(FILE_NAME), r#"{"show_mute":false,"new_thing":1}"#).unwrap();
         assert!(!Prefs::load(&dir).show_mute);

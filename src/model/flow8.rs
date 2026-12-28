@@ -80,6 +80,8 @@ pub struct FLOW8Controller {
     pub tray_failed: bool,
     /// The window is closed and only the tray icon is left.
     pub in_tray: bool,
+    /// The window has a new size that is not saved yet, since then.
+    pub window_resized: Option<std::time::Instant>,
     pub window_icons_set: bool,
     /// Started with FLOW8_DEMO=1: no device required, simulated meters.
     pub demo_mode: bool,
@@ -211,6 +213,7 @@ impl FLOW8Controller {
             tray: None,
             tray_failed: false,
             in_tray: false,
+            window_resized: None,
             window_icons_set: false,
             demo_mode: false,
         }

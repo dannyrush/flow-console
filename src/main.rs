@@ -62,9 +62,19 @@ const MIN_WIDTH: f32 = 900.0;
 const MIN_HEIGHT: f32 = 500.0;
 static ICON: &[u8] = include_bytes!("../resources/icon.ico");
 
-fn initial_window_size() -> Size {
-    let (max_w, max_h) = screen_size_override().unwrap_or_else(available_screen_size);
-    Size::new(PREFERRED_WIDTH.min(max_w), PREFERRED_HEIGHT.min(max_h))
+/// As the window was left, as far as it fits on this screen.
+fn initial_window_size(left: Option<[f32; 2]>, (max_w, max_h): (f32, f32)) -> Size {
+    let [w, h] = left.unwrap_or([PREFERRED_WIDTH, PREFERRED_HEIGHT]);
+    Size::new(w.max(MIN_WIDTH).min(max_w), h.max(MIN_HEIGHT).min(max_h))
+}
+
+/// Where the preferences are. The demo has none, unless a folder is given.
+fn settings_dir() -> Option<std::path::PathBuf> {
+    if demo_requested() {
+        std::env::var_os("FLOW8_DIR").map(Into::into)
+    } else {
+        Some(model::prefs::data_dir())
+    }
 }
 
 fn screen_size_override() -> Option<(f32, f32)> {
@@ -105,12 +115,13 @@ fn available_screen_size() -> (f32, f32) {
         }
     }
 
-    (PREFERRED_WIDTH, PREFERRED_HEIGHT)
+    (f32::INFINITY, f32::INFINITY)
 }
 
 #[cfg(not(target_os = "windows"))]
 fn available_screen_size() -> (f32, f32) {
-    (PREFERRED_WIDTH, PREFERRED_HEIGHT)
+    // Not known; the window manager takes care of it.
+    (f32::INFINITY, f32::INFINITY)
 }
 
 fn boot() -> FLOW8Controller {
@@ -138,6 +149,9 @@ fn boot() -> FLOW8Controller {
         };
         controller.mark_all_synced();
         controller.extras = extras::Extras::demo();
+        if let Some(dir) = settings_dir() {
+            controller.extras.prefs = model::prefs::Prefs::load(&dir);
+        }
         demo_variant(&mut controller);
         controller.ble_status = match std::env::var("FLOW8_PAGE").as_deref() {
             Ok("pairing") => ble::BleStatus::WaitingForPair,
@@ -276,6 +290,8 @@ fn main() -> iced::Result {
     } else {
         None
     };
+    let left = settings_dir().map(|dir| model::prefs::Prefs::peek(&dir)).unwrap_or_default();
+    let screen = screen_size_override().unwrap_or_else(available_screen_size);
     let image = load_from_memory(ICON).unwrap();
     let icon = window::icon::from_rgba(image.as_bytes().to_vec(), image.width(), image.height()).unwrap();
 
@@ -287,7 +303,9 @@ fn main() -> iced::Result {
         .antialiasing(true)
         .default_font(style::REGULAR)
         .window(window::Settings {
-            size: initial_window_size(),
+            size: initial_window_size(left.window, screen),
+            // A window that starts hidden is maximized when it is shown.
+            maximized: left.maximized && !start_hidden(),
             min_size: Some(Size::new(MIN_WIDTH, MIN_HEIGHT)),
             resizable: true,
             visible: !start_hidden(),
@@ -360,6 +378,7 @@ fn subscription(controller: &FLOW8Controller) -> Subscription<InterfaceMessage> 
     Subscription::batch([
         iced::time::every(std::time::Duration::from_millis(period)).map(|_| InterfaceMessage::Tick),
         window::close_requests().map(InterfaceMessage::CloseRequested),
+        window::resize_events().map(|(id, size)| InterfaceMessage::WindowResized(id, size)),
     ])
 }
 
@@ -368,15 +387,25 @@ fn update_program(controller: &mut FLOW8Controller, message: InterfaceMessage) -
     match message {
         InterfaceMessage::CloseRequested(id) if controller.tray.is_some() => {
             log!("[APP] Window hidden, still running in the tray");
+            save_window(controller);
             controller.in_tray = true;
             window::set_mode(id, window::Mode::Hidden)
         }
         InterfaceMessage::CloseRequested(_) => exit_program(controller),
+        InterfaceMessage::WindowResized(id, size) => {
+            window::is_maximized(id).map(move |maximized| InterfaceMessage::WindowSize(size, maximized))
+        }
+        InterfaceMessage::WindowSize(size, maximized) => {
+            window_size(controller, size, maximized);
+            Task::none()
+        }
         InterfaceMessage::ShowWindow(Some(id)) => {
             controller.in_tray = false;
+            let maximize = if controller.extras.prefs.maximized { window::maximize(id, true) } else { Task::none() };
             Task::batch([
                 window::set_mode(id, window::Mode::Windowed),
                 window::minimize(id, false),
+                maximize,
                 window::gain_focus(id),
             ])
         }
@@ -393,10 +422,38 @@ fn update_program(controller: &mut FLOW8Controller, message: InterfaceMessage) -
     }
 }
 
+/// Remembers the size of the window for the next start.
+fn window_size(controller: &mut FLOW8Controller, size: Size, maximized: bool) {
+    // A minimized window has no size, and a hidden one is not the user's doing.
+    if controller.in_tray || size.width < MIN_WIDTH - 1.0 || size.height < MIN_HEIGHT - 1.0 {
+        return;
+    }
+    let prefs = &mut controller.extras.prefs;
+    let before = (prefs.window, prefs.maximized);
+    prefs.maximized = maximized;
+    // The size to go back to stays while the window fills the screen.
+    if !maximized {
+        prefs.window = Some([size.width, size.height]);
+    }
+    if before != (prefs.window, prefs.maximized) {
+        controller.window_resized = Some(std::time::Instant::now());
+    }
+}
+
+fn save_window(controller: &mut FLOW8Controller) {
+    if controller.window_resized.take().is_some() {
+        controller.extras.prefs.save();
+    }
+}
+
 /// Shows or removes the tray icon as set in the preferences and does what was
 /// picked there.
 fn tray_tick(controller: &mut FLOW8Controller) -> Task<InterfaceMessage> {
     use tray::{Tray, TrayEvent};
+    // Soon after the last change, in case the program is not closed properly.
+    if controller.window_resized.is_some_and(|t| t.elapsed().as_secs() >= 1) {
+        save_window(controller);
+    }
     if !controller.window_icons_set {
         let title = if controller.demo_mode { DEMO_NAME } else { APPLICATION_NAME };
         controller.window_icons_set = tray::set_window_icons(title);
@@ -427,6 +484,7 @@ fn tray_tick(controller: &mut FLOW8Controller) -> Task<InterfaceMessage> {
 
 fn exit_program(controller: &mut FLOW8Controller) -> Task<InterfaceMessage> {
     log!("[APP] Exit");
+    save_window(controller);
     // Takes the icon away at once instead of when the mouse next passes it.
     controller.tray = None;
     iced::exit()
@@ -561,6 +619,7 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
         InterfaceMessage::Extra(message) => extras::update(controller, message),
         // Handled in `update_program`.
         InterfaceMessage::CloseRequested(_) | InterfaceMessage::ShowWindow(_) => {}
+        InterfaceMessage::WindowResized(..) | InterfaceMessage::WindowSize(..) => {}
         InterfaceMessage::SelectMixTarget(target) => {
             controller.mix_target = target;
             extras::layer_selected(controller);
@@ -862,5 +921,24 @@ mod tests {
         update(&mut controller, InterfaceMessage::ResetMixer);
         assert!(controller.snapshot_resync_at.is_some());
         assert!(controller.reset_armed_at.is_none());
+    }
+
+    #[test]
+    fn the_window_opens_as_it_was_left() {
+        let screen = (1500.0, 900.0);
+        assert_eq!(initial_window_size(None, screen), Size::new(PREFERRED_WIDTH, PREFERRED_HEIGHT));
+        assert_eq!(initial_window_size(Some([1300.0, 700.0]), screen), Size::new(1300.0, 700.0));
+        assert_eq!(initial_window_size(Some([3000.0, 100.0]), screen), Size::new(1500.0, MIN_HEIGHT));
+
+        let mut c = FLOW8Controller::new();
+        window_size(&mut c, Size::new(1200.0, 700.0), false);
+        window_size(&mut c, Size::new(1920.0, 1000.0), true);
+        window_size(&mut c, Size::ZERO, false);
+        let prefs = &c.extras.prefs;
+        assert_eq!((prefs.window, prefs.maximized), (Some([1200.0, 700.0]), true));
+        assert!(c.window_resized.is_some());
+        c.in_tray = true;
+        window_size(&mut c, Size::new(1000.0, 600.0), false);
+        assert!(c.extras.prefs.maximized);
     }
 }
