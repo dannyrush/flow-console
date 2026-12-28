@@ -14,11 +14,15 @@ An unofficial desktop controller for the Behringer FLOW 8 mixer, working over Bl
 
 * **Works over Bluetooth, no cable needed.** The program reads the whole state of the mixer when it connects and follows every change made on the mixer itself.
 * **MIXER**: faders, mute, solo, balance and live level meters, with separate layers for MAIN, MON1, MON2, FX1 and FX2.
+* **Outputs**: mute and solo for MAIN, MON1, MON2 and the headphones, and a delay for loudspeakers further away.
 * **PHONES**: a fader for the headphone output, which the mobile app does not have.
 * **STAGE**: one big knob per channel, arranged the way you like.
-* **Channel page**: gain, low cut, compressor, 48 V, 4-band EQ (optionally fully parametric), channel name.
+* **Channel page**: gain, low cut, compressor, 48 V, phase, 4-band EQ (optionally fully parametric) with bands that can be switched off to compare, channel name. Store your own settings, such as "my vocals", and load them onto any channel.
 * **Bus pages**: level, balance, limiter and 9-band EQ for MAIN and the monitors; preset, parameters and tap tempo for the effects.
 * **Snapshots**: load, save, rename and delete the 15 snapshots in the mixer, and keep any number of mixes on the computer.
+* **Stereo pairs**: inputs 1 + 2 and 3 + 4 can move together.
+* **Touch screens**: several fingers at once, and a screen lock against accidental touches.
+* **Languages**: English, Polish, German, Spanish and French.
 * **Setup**: routing, input types and presets, foot switch, output levels, mixer name.
 * **System tray** (Windows): closing the window keeps the program running next to the clock. This can be switched off. The program can also start together with Windows.
 
@@ -75,7 +79,7 @@ To look around without a mixer, start the program with the environment variable 
 * This version: **Damian Zbroiński (dannyrush)**
 * Based on [FLOW 8 MIDI Controller](https://github.com/abelroes/flow-8-midi) by **Abel Rocha Espinosa**, who wrote the original program and much of the protocol research.
 
-This is a modified version under a new name. Changes made in December 2026 include control, state and meters over Bluetooth, a new interface, the STAGE, routing and input pages, snapshot management, the headphone fader and the system tray icon.
+This is a modified version under a new name. Changes made in December 2026 include control, state and meters over Bluetooth, a new interface, the STAGE, routing and input pages, snapshot management, the headphone fader, the system tray icon and the languages.
 
 ## Disclaimer
 

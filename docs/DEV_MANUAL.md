@@ -20,6 +20,7 @@ cargo clippy --release -- -D warnings
 | `FLOW8_PAGE` | Start page: `mixer`, `stage`, `channel:N`, `bus:N`, `snapshots`, `routing`, `inputs`, `fx`, `eq`, `sends`, `settings`, or a connection screen: `searching`, `pairing`, `notfound` |
 | `FLOW8_MIX` | Layer: `main`, `mon1`, `mon2`, `fx1`, `fx2` |
 | `FLOW8_VARIANT` | Other states of a page, separated by commas; see `demo_variant` in `src/main.rs` |
+| `FLOW8_DIR` | Folder with preferences for the demo, which otherwise has none |
 | `FLOW8_TRAY=1` | Tray icon and single copy in the demo too |
 
 `FLOW8_PAGE`, `FLOW8_MIX` and `FLOW8_VARIANT` only work in the demo. With a mixer, `FLOW8_MIDI_ONLY=1` sends everything over USB MIDI.
