@@ -41,6 +41,8 @@ pub struct Prefs {
     /// EQ bands that are switched off: channel or output, band, and the gain
     /// that comes back.
     pub eq_off: Vec<(u8, u8, u8)>,
+    /// Effect sends that are muted: input, effect and the level to go back to.
+    pub sends_off: Vec<(u8, u8, u8)>,
     #[serde(skip)]
     file: Option<PathBuf>,
 }
@@ -63,6 +65,7 @@ impl Default for Prefs {
             stage_layout: STAGE_GRID,
             pairs: [false; 2],
             eq_off: Vec::new(),
+            sends_off: Vec::new(),
             file: None,
         }
     }

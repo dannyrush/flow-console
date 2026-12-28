@@ -75,6 +75,8 @@ pub enum Extra {
     /// In samples.
     Delay(u8, u32),
     PhonesMute,
+    /// Takes an input out of one effect and back in: input, output id.
+    SendMute(u8, u8),
     PhonesSolo,
     /// One EQ band of a channel or an output (Bluetooth ID) off or on.
     EqBand(u8, u8),
@@ -348,8 +350,27 @@ impl Extras {
         self.prefs.eq_off.iter().any(|(i, ..)| *i == id)
     }
 
-    /// The EQ of a channel or output, or of all, is set anew.
+    /// The level a muted effect send goes back to. The mixer has no such MUTE,
+    /// the program turns the send down instead.
+    pub fn send_off(&self, ch: u8, output: u8) -> Option<u8> {
+        self.prefs.sends_off.iter().find(|(c, o, _)| (*c, *o) == (ch, output)).map(|(.., level)| *level)
+    }
+
+    /// Any other level ends the MUTE of a send.
+    pub fn send_moved(&mut self, ch: u8, output: u8, level: u8) {
+        if level > 0 && self.send_off(ch, output).is_some() {
+            self.prefs.sends_off.retain(|(c, o, _)| (*c, *o) != (ch, output));
+            self.prefs.save();
+        }
+    }
+
+    /// The EQ of a channel or output, or of all, is set anew; with all of them
+    /// the sends are too.
     pub fn forget_eq_off(&mut self, id: Option<u8>) {
+        if id.is_none() && !self.prefs.sends_off.is_empty() {
+            self.prefs.sends_off.clear();
+            self.prefs.save();
+        }
         let before = self.prefs.eq_off.len();
         self.prefs.eq_off.retain(|(i, ..)| id.is_some_and(|id| id != *i));
         if self.prefs.eq_off.len() != before {
@@ -505,6 +526,19 @@ pub fn update(c: &mut FLOW8Controller, message: Extra) {
             } else {
                 c.extras.solo_before = Some([0, 1, 2].map(|i: usize| c.buses[i].is_muted));
                 (0..3).filter(|i| !c.buses[*i].is_muted).collect::<Vec<_>>().into_iter().for_each(|i| mute_output(c, i as u8, true));
+            }
+        }
+        Extra::SendMute(ch, output) => {
+            let fader = |level| InterfaceMessage::Fader { source: ch, output, level };
+            match (c.level(ch, output), c.extras.send_off(ch, output)) {
+                (0, Some(before)) => crate::change(c, fader(before)),
+                (0, None) => {}
+                (now, _) => {
+                    crate::change(c, fader(0));
+                    c.extras.prefs.sends_off.retain(|(i, o, _)| (*i, *o) != (ch, output));
+                    c.extras.prefs.sends_off.push((ch, output, now));
+                    c.extras.prefs.save();
+                }
             }
         }
         Extra::EqBand(id, band) => set_band(c, id, band, c.extras.band_off(id, band).is_some()),
@@ -821,7 +855,7 @@ pub fn for_partner(c: &FLOW8Controller, message: &InterfaceMessage) -> Option<In
         M::Fader { source, output, .. } if source != output => source,
         M::Mute(ch, _) | M::Solo(ch, _) | M::Gain(ch, _) | M::LowCut(ch, _) | M::Compressor(ch, _) => ch,
         M::EqLow(ch, _) | M::EqLowMid(ch, _) | M::EqHiMid(ch, _) | M::EqHi(ch, _) => ch,
-        M::Extra(Extra::PeqFreq(ch, ..) | Extra::PeqQ(ch, ..) | Extra::EqBand(ch, _) | Extra::EqAll(ch)) => ch,
+        M::Extra(Extra::PeqFreq(ch, ..) | Extra::PeqQ(ch, ..) | Extra::EqBand(ch, _) | Extra::EqAll(ch) | Extra::SendMute(ch, _)) => ch,
         _ => return None,
     };
     let other = c.extras.partner(channel)?;
@@ -843,6 +877,10 @@ pub fn for_partner(c: &FLOW8Controller, message: &InterfaceMessage) -> Option<In
         M::Extra(Extra::EqBand(_, band)) => {
             let off = |ch| c.extras.band_off(ch, band).is_some();
             (off(channel) == off(other)).then_some(M::Extra(Extra::EqBand(other, band)))?
+        }
+        M::Extra(Extra::SendMute(_, output)) => {
+            let off = |ch| c.level(ch, output) == 0;
+            (off(channel) == off(other)).then_some(M::Extra(Extra::SendMute(other, output)))?
         }
         M::Extra(Extra::EqAll(_)) => {
             (c.extras.any_band_off(channel) == c.extras.any_band_off(other)).then_some(M::Extra(Extra::EqAll(other)))?
@@ -1324,6 +1362,37 @@ mod tests {
         assert_eq!((c.buses[0].nine_band_eq.freq_16_khz, c.extras.band_off(main, 8)), (64, Some(100)));
         update(&mut c, Extra::EqAll(main));
         assert_eq!(c.buses[0].nine_band_eq.freq_16_khz, 100);
+    }
+
+    #[test]
+    fn mute_takes_a_channel_out_of_one_effect_only() {
+        let mut c = demo();
+        let (fx1, fx2) = (proto::OUT_FX1, proto::OUT_FX2);
+        for (output, level) in [(fx1, 150), (fx2, 90)] {
+            crate::update(&mut c, InterfaceMessage::Fader { source: 2, output, level });
+        }
+        let main = c.level(2, proto::OUT_MAIN);
+        let state = |c: &FLOW8Controller| (c.level(2, fx1), c.level(2, fx2), c.extras.send_off(2, fx1));
+        update(&mut c, Extra::SendMute(2, fx1));
+        assert_eq!(state(&c), (0, 90, Some(150)));
+        assert_eq!((c.level(2, proto::OUT_MAIN), c.channels[2].is_muted), (main, false));
+        update(&mut c, Extra::SendMute(2, fx1));
+        assert_eq!(state(&c), (150, 90, None));
+        // Moving the fader ends the MUTE, and there is nothing to mute at zero.
+        update(&mut c, Extra::SendMute(2, fx1));
+        crate::update(&mut c, InterfaceMessage::Fader { source: 2, output: fx1, level: 40 });
+        assert_eq!(state(&c), (40, 90, None));
+        crate::update(&mut c, InterfaceMessage::Fader { source: 2, output: fx1, level: 0 });
+        update(&mut c, Extra::SendMute(2, fx1));
+        assert_eq!(state(&c), (0, 90, None));
+        // Both inputs of a pair.
+        update(&mut c, Extra::Pair(1, true));
+        crate::update(&mut c, InterfaceMessage::Fader { source: 3, output: fx2, level: 120 });
+        let before = (c.level(2, fx2), c.level(3, fx2));
+        for expected in [(0, 0), before] {
+            crate::update(&mut c, InterfaceMessage::Extra(Extra::SendMute(2, fx2)));
+            assert_eq!((c.level(2, fx2), c.level(3, fx2)), expected);
+        }
     }
 
     #[test]

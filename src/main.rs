@@ -188,6 +188,12 @@ fn demo_variant(controller: &mut FLOW8Controller) {
                 controller.channels[1].phantom_pwr.is_on = true;
                 Extra::Pair(0, true)
             }
+            "sendmute" => {
+                for (source, level) in [(0, 150), (1, 170), (4, 120)] {
+                    change(controller, InterfaceMessage::Fader { source, output: service::ble_protocol::OUT_FX1, level });
+                }
+                Extra::SendMute(1, service::ble_protocol::OUT_FX1)
+            }
             "nomute" => Extra::Toggle(Pref::ShowMute),
             "known" => {
                 controller.extras.prefs.connected_before = true;
@@ -466,6 +472,7 @@ fn change(controller: &mut FLOW8Controller, message: InterfaceMessage) {
 /// as there are.
 fn move_fader(controller: &mut FLOW8Controller, source: u8, output: u8, level: u8) {
     let Some(message) = ble_sync::level_message(source, output, service::ble_protocol::level_byte_to_cc(level)) else { return };
+    controller.extras.send_moved(source, output, level);
     if ble_sync::send_level(controller, source, output, level) || controller.demo_mode {
         controller.level_bytes.insert((source, output), level);
     } else {

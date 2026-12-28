@@ -122,6 +122,7 @@ const TEXTS: &[(&str, [&str; 4])] = &[
     ("Balance {}", ["Balans {}", "Balance {}", "Balance {}", "Balance {}"]),
     ("Channel pan {} (same on every tab)", ["Panorama kanału {} (wspólna dla zakładek)", "Kanalpanorama {} (gleich auf jedem Reiter)", "Panorama del canal {} (igual en cada pestaña)", "Panoramique {} (identique sur chaque onglet)"]),
     ("SOLO mutes MAIN, MON1 and MON2, so that only the headphones play.", ["SOLO wycisza MAIN, MON1 i MON2, żeby grały tylko słuchawki.", "SOLO schaltet MAIN, MON1 und MON2 stumm, nur der Kopfhörer spielt.", "SOLO silencia MAIN, MON1 y MON2: solo suenan los auriculares.", "SOLO coupe MAIN, MON1 et MON2 : seul le casque joue."]),
+    ("Mutes this effect on the channel, not the channel itself", ["Wycisza ten efekt na kanale, a nie cały kanał", "Schaltet diesen Effekt des Kanals stumm, nicht den Kanal", "Silencia este efecto en el canal, no el canal", "Coupe cet effet sur le canal, pas le canal"]),
     ("Lock the screen", ["Zablokuj ekran", "Bildschirm sperren", "Bloquear la pantalla", "Verrouiller l'écran"]),
     ("LOCKED · HOLD TO UNLOCK", ["BLOKADA · PRZYTRZYMAJ", "GESPERRT · HALTEN", "BLOQUEADO · MANTENER", "VERROUILLÉ · MAINTENIR"]),
     ("FLOW Console {} is available", ["Jest nowsza wersja: FLOW Console {}", "FLOW Console {} ist verfügbar", "FLOW Console {} está disponible", "FLOW Console {} est disponible"]),

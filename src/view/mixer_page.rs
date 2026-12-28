@@ -260,6 +260,12 @@ fn channel_strip<'a>(
             number,
         ]]
         .push(controller.extras.prefs.show_mute.then(|| {
+            if matches!(target, MixTarget::Fx1 | MixTarget::Fx2) {
+                // Only this effect of the channel, not the channel itself.
+                let off = level == 0 && controller.extras.send_off(ch, output).is_some();
+                let message = (level > 0 || off).then_some(InterfaceMessage::Extra(Extra::SendMute(ch, output)));
+                return hint(mute_solo([Some(("MUTE", off, message)), None]), t("Mutes this effect on the channel, not the channel itself"));
+            }
             mute_solo([
                 Some(("MUTE", channel.is_muted, Some(InterfaceMessage::Mute(ch, channel.is_muted)))),
                 Some(("SOLO", channel.is_soloed, Some(InterfaceMessage::Solo(ch, channel.is_soloed)))),
@@ -279,25 +285,49 @@ fn channel_strip<'a>(
 const BUTTON_HEIGHT: f32 = 30.0;
 const BUTTON_GAP: f32 = 6.0;
 
-/// Two buttons of the same size, one below the other, filling the strip.
-fn mute_solo<'a>(buttons: [Option<(&'static str, bool, Option<InterfaceMessage>)>; 2]) -> Element<'a, InterfaceMessage> {
-    let off = Color::from_rgb8(0x55, 0x55, 0x55);
+/// Two buttons of the same size, one below the other, filling the strip. One
+/// without a message is dimmed.
+fn mute_solo<'a>(buttons: [Option<(&'a str, bool, Option<InterfaceMessage>)>; 2]) -> Element<'a, InterfaceMessage> {
     let looks = [(style::MUTE_RED, style::WHITE), (style::SOLO_YELLOW, style::BLACK)];
     let mut column = Column::new().spacing(BUTTON_GAP).padding([0, 7]).width(Fill);
     for (item, (color, text_color)) in buttons.into_iter().zip(looks) {
-        column = column.push(match item {
-            Some((label, on, message)) => Element::from(
-                button(centered(label, 13.0))
-                    .on_press_maybe(message)
-                    .width(Fill)
-                    .height(BUTTON_HEIGHT)
-                    .padding(0)
-                    .style(if on { style::solid(color, text_color) } else { style::solid(off, style::WHITE) }),
-            ),
-            None => Space::new().height(BUTTON_HEIGHT).into(),
-        });
+        column = column.push(item.map(|(label, on, message)| {
+            let look = match (on, &message) {
+                (true, _) => (color, text_color),
+                (false, Some(_)) => (BUTTON_OFF, style::WHITE),
+                (false, None) => (BUTTON_OFF, style::STRIP_DARK),
+            };
+            strip_button(label, message, look)
+        }));
     }
     column.into()
+}
+
+const BUTTON_OFF: Color = Color::from_rgb8(0x55, 0x55, 0x55);
+
+fn strip_button<'a>(
+    label: impl text::IntoFragment<'a>,
+    message: Option<InterfaceMessage>,
+    (background, color): (Color, Color),
+) -> Element<'a, InterfaceMessage> {
+    button(centered(label, 13.0))
+        .on_press_maybe(message)
+        .width(Fill)
+        .height(BUTTON_HEIGHT)
+        .padding(0)
+        .style(style::solid(background, color))
+        .into()
+}
+
+/// Below the fader of FX 2, the only effect with a tempo; only the delays and
+/// echoes among its presets use it.
+fn tap_button(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
+    let works = controller.fx_slots[1].preset < 12;
+    let color = if works { style::WHITE } else { style::STRIP_DARK };
+    let label = format!("TAP \u{00B7} {} BPM", controller.extras.global.fx_tempo);
+    let tap = strip_button(label, works.then_some(InterfaceMessage::TapTempo), (BUTTON_OFF, color));
+    let tap = hint(tap, t("Tap repeatedly to set FX2 tempo.\nOnly works with delay/echo presets (1-12)."));
+    container(tap).padding([0, 7]).width(Fill).into()
 }
 
 /// The PHONES knob of the mixer, at the right edge with every output.
@@ -400,6 +430,7 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
             let solo = bus.has_limiter().then(|| ("SOLO", bus.is_soloed, when(Extra::OutputSolo(bus_idx))));
             mute_solo([Some(("MUTE", bus.is_muted, when(Extra::OutputMute(bus_idx)))), solo])
         }))
+        .push((controller.extras.prefs.show_mute && target == MixTarget::Fx2).then(|| tap_button(controller)))
         .align_x(Center)
         .spacing(6)
         .padding(iced::Padding { bottom: 8.0, ..iced::Padding::ZERO });
