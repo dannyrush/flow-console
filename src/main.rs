@@ -226,7 +226,18 @@ fn start_hidden() -> bool {
     tray_allowed() && std::env::args().any(|a| a == autostart::HIDDEN)
 }
 
+/// Keeps the drawing away from OpenGL, which old graphics cards end up with:
+/// iced loses every canvas but the last one there. DirectX 12 comes with a
+/// software driver, and without any of these the processor draws the window.
+fn choose_graphics() {
+    const NAME: &str = "WGPU_BACKEND";
+    if std::env::var_os(NAME).is_none() {
+        std::env::set_var(NAME, if cfg!(windows) { "dx12" } else { "vulkan,metal" });
+    }
+}
+
 fn main() -> iced::Result {
+    choose_graphics();
     let demo = demo_requested();
     let title = if demo { DEMO_NAME } else { APPLICATION_NAME };
     // Only one copy can be connected to the mixer: show the one that runs.

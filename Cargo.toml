@@ -1,6 +1,6 @@
 [package]
 name = "flow-console"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 authors = ["Damian Zbroiński (dannyrush)", "Abel Rocha Espinosa <abel.espinosa@alumni.usp.br>"]
 rust-version = "1.85"
@@ -29,6 +29,10 @@ windows = { version = "0.61", features = ["Devices_Bluetooth", "Devices_Bluetoot
 [[bin]]
 name = "flow-console"
 path = "src/main.rs"
+
+# See vendor/iced_tiny_skia/README.md
+[patch.crates-io]
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 
 [profile.release]
 lto = true
