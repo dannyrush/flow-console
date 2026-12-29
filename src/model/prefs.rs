@@ -23,6 +23,8 @@ pub struct Prefs {
     pub show_decibel: bool,
     pub finer_sliders: bool,
     pub show_mute: bool,
+    /// The faders of the other outputs stand next to MAIN.
+    pub all_outputs: bool,
     pub full_parametric: bool,
     pub circular_knobs: bool,
     pub always_on: bool,
@@ -45,6 +47,14 @@ pub struct Prefs {
     /// EQ bands that are switched off: channel or output, band, and the gain
     /// that comes back.
     pub eq_off: Vec<(u8, u8, u8)>,
+    /// Channels and outputs whose whole EQ is off, with a bit for each band
+    /// that was off before and stays so.
+    pub eq_bypass: Vec<(u8, u16)>,
+    /// Outputs whose low cut is switched off, with its frequency.
+    pub low_cut_off: Vec<(u8, u16)>,
+    /// What the first band of an output was before it became a low cut:
+    /// frequency, width and gain.
+    pub first_band: Vec<(u8, u16, u8, u8)>,
     /// Effect sends that are muted: input, effect and the level to go back to.
     pub sends_off: Vec<(u8, u8, u8)>,
     #[serde(skip)]
@@ -58,6 +68,7 @@ impl Default for Prefs {
             show_decibel: true,
             finer_sliders: false,
             show_mute: true,
+            all_outputs: false,
             full_parametric: false,
             circular_knobs: false,
             always_on: false,
@@ -71,6 +82,9 @@ impl Default for Prefs {
             stage_layout: STAGE_GRID,
             pairs: [false; 2],
             eq_off: Vec::new(),
+            eq_bypass: Vec::new(),
+            low_cut_off: Vec::new(),
+            first_band: Vec::new(),
             sends_off: Vec::new(),
             file: None,
         }

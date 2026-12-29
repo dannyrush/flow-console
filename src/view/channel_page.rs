@@ -3,19 +3,20 @@
 
 use crate::lang::t;
 use super::controls::{eq_graph, pan_wedge, Knob, KnobLook};
+use super::eq_curve::{eq_curve, Band, Shape};
 use super::form::{action, input_style};
 use super::icons::{bracket, icon, Bracket, Icon};
 use super::mixer_page::{is_usb_bt, fader_message, level_text, number_label, target_synced, type_label};
 use super::style::{self, BOLD};
 use super::top_bar::{centered, centered_in};
 use crate::ble_sync::output_for_bus;
-use crate::extras::{back_page, can_edit, Confirm, Extra};
+use crate::extras::{back_page, can_edit, Confirm, Extra, Pref};
 use crate::service::ble_protocol as proto;
 use crate::model::{channels::{Channel, FourBandEQ}, flow8::FLOW8Controller, message::InterfaceMessage, page::{MixTarget, Page}};
 use crate::view::widgets::{format_comp, format_eq, format_gain, format_lowcut, format_pan, hint};
 use iced::{
-    widget::{button, column, container, row, scrollable, stack, text, text_input, Column, Space},
-    Center, Color, Element, Fill, Length,
+    widget::{button, column, container, responsive, row, scrollable, stack, text, text_input, Column, Space},
+    Center, Color, Element, Fill, Length, Size,
 };
 
 /// Largest knob on the detail pages.
@@ -41,7 +42,7 @@ pub fn back_sidebar<'a>(target: Page) -> Element<'a, InterfaceMessage> {
     .on_press(InterfaceMessage::NavigateTo(target))
     .width(Length::Fixed(80.0))
     .height(Fill)
-    .style(style::square(style::SIDEBAR_BG, style::WHITE))
+    .style(style::sidebar)
     .into()
 }
 
@@ -95,7 +96,7 @@ pub fn view_channel(controller: &FLOW8Controller, ch: u8) -> Element<'_, Interfa
     let Some(channel) = controller.channels.get(ch as usize) else {
         return back_sidebar(Page::Mixer);
     };
-    row![back_sidebar(back_page(controller)), left_panel(controller, channel), right_panel(controller, channel)]
+    row![back_sidebar(back_page(controller)), left_panel(controller, channel), responsive(move |size| right_panel(controller, channel, size))]
         .width(Fill)
         .height(Fill)
         .into()
@@ -167,7 +168,9 @@ fn left_panel<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Elem
     .into()
 }
 
-fn right_panel<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Element<'a, InterfaceMessage> {
+/// In a small window the box of the number is narrower, and the knobs leave
+/// their room to the curve, which can do the same.
+fn right_panel<'a>(controller: &'a FLOW8Controller, channel: &'a Channel, size: Size) -> Element<'a, InterfaceMessage> {
     let ch = channel.id;
     let eq = &channel.four_band_eq;
     let usb = is_usb_bt(channel);
@@ -206,8 +209,11 @@ fn right_panel<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Ele
     buttons = buttons.push(second);
 
     let digits = |s: String, size: f32| text(s).size(size).font(BOLD).color(style::WHITE).line_height(1.0);
-    let number: Element<_> = if usb {
+    let named = !usb && !channel.name.trim().is_empty();
+    let title: Element<_> = if usb {
         Space::new().into()
+    } else if named {
+        name_title(controller, channel)
     } else {
         match number_label(channel).split_once('/') {
             Some((a, b)) => column![
@@ -225,6 +231,8 @@ fn right_panel<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Ele
     let (band_bg, box_bg) = if usb { (style::USB_BT_BLUE, style::USB_BT_BLUE_DARK) } else { (style::WHITE, style::BLACK) };
     let badge: Element<_> = if usb {
         icon(Icon::UsbBluetooth, 100.0, 40.0, style::WHITE)
+    } else if named {
+        centered_in(number_label(channel), 44.0, style::WHITE)
     } else {
         name_editor(controller, channel)
     };
@@ -235,31 +243,51 @@ fn right_panel<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Ele
             .style(style::bg(band_bg)),
         container(badge).center(Fill).padding(4).style(style::bg(box_bg)),
     ]
-    .width(Length::Fixed(130.0))
+    .width(Length::Fixed(if named && size.width < 560.0 { 86.0 } else { 130.0 }))
     .height(Length::Fixed(110.0));
 
     let header = row![
         container(buttons).align_top(Fill),
-        container(number).center(Fill),
+        container(title).center(Fill),
         container(name_box).align_top(Fill)
     ]
+    .spacing(12)
     .height(Length::Fixed(118.0));
 
     let values = eq.gains();
     let synced = [eq.low_synced, eq.low_mid_synced, eq.hi_mid_synced, eq.hi_synced];
-    let graph = eq_graph(values.to_vec(), move |band, v| match band {
-        0 => InterfaceMessage::EqLow(ch, v),
-        1 => InterfaceMessage::EqLowMid(ch, v),
-        2 => InterfaceMessage::EqHiMid(ch, v),
-        _ => InterfaceMessage::EqHi(ch, v),
-    });
+    let parametric = controller.extras.prefs.full_parametric && can_edit(controller);
+    let off = controller.extras.eq_bypassed(ch);
+    let graph = if parametric {
+        let points = (0..4).map(|i| Band {
+            // The mixer turns the outer bands into points with a width other than 0.
+            shape: match i {
+                0 if eq.qs[0] == 0 => Shape::LowShelf,
+                3 if eq.qs[3] == 0 => Shape::HighShelf,
+                _ => Shape::Peak,
+            },
+            hz: eq.freqs[i],
+            q: eq.qs[i],
+            gain: values[i],
+            range: proto::EQ_RANGE,
+            off: controller.extras.band_off(ch, i as u8).is_some(),
+        });
+        dragged_curve(ch, points.collect(), off)
+    } else {
+        eq_graph(values.to_vec(), off, false, move |band, v| match band {
+            0 => InterfaceMessage::EqLow(ch, v),
+            1 => InterfaceMessage::EqLowMid(ch, v),
+            2 => InterfaceMessage::EqHiMid(ch, v),
+            _ => InterfaceMessage::EqHi(ch, v),
+        })
+    };
 
     let bands = column![
         band_values(controller, ch, &values, &synced),
         container(graph).height(Fill).width(Fill),
-        even_row(eq.freqs.iter().map(|f| band_label(format!("{f} Hz")))),
+        even_row(band_captions(&eq.freqs, parametric)),
     ]
-    .push(controller.extras.prefs.full_parametric.then(|| parametric_row(controller, channel)))
+    .push((parametric && size.height >= 580.0).then(|| parametric_row(controller, channel)))
     .spacing(6)
     .padding(iced::Padding { top: 24.0, bottom: 4.0, left: 0.0, right: 0.0 });
 
@@ -268,14 +296,18 @@ fn right_panel<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Ele
     } else {
         column![
             stack![bracket(Bracket::Around(t("4 BAND EQ")), Fill, Fill), bands].height(Fill),
-            text(t("Drag a point to change a band · double-click resets it to 0 dB · click a number to switch the band off"))
-                .size(11)
-                .color(style::DIM_TEXT),
+            text(if parametric {
+                t("Drag a point: sideways the frequency, up and down the gain · wheel or handles: Q · double-click: 0 dB")
+            } else {
+                t("Drag a point to change a band · double-click resets it to 0 dB · click a number to switch the band off")
+            })
+            .size(11)
+            .color(style::DIM_TEXT),
             row![
-                small_button(t("MY SETTINGS…"), Some(InterfaceMessage::Extra(Extra::PresetsOpen(true))), style::ACCENT_YELLOW, style::BLACK, 130.0),
-                Space::new().width(Fill),
+                page_button(t("MY SETTINGS…"), Some(InterfaceMessage::Extra(Extra::PresetsOpen(true))), style::ACCENT_YELLOW, style::BLACK),
                 compare_button(controller, ch),
-                reset_eq_button(controller, Confirm::PeqReset(ch), Extra::PeqReset(ch)),
+                parametric_button(controller),
+                reset_button(controller, t("RESET EQ"), Confirm::PeqReset(ch), Extra::PeqReset(ch), true),
             ]
             .spacing(8)
             .align_y(Center),
@@ -348,6 +380,83 @@ fn presets_panel(controller: &FLOW8Controller, ch: u8) -> Element<'_, InterfaceM
     .into()
 }
 
+/// The field for the name, to start typing after a click on the pencil.
+pub const NAME_FIELD: &str = "channel-name";
+const PENCIL_ROOM: f32 = 36.0;
+
+/// The name in place of the number; the pencil beside it opens the field.
+fn name_title<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Element<'a, InterfaceMessage> {
+    let ch = channel.id;
+    let extra = InterfaceMessage::Extra;
+    if let Some((_, typed)) = controller.extras.name_edit.as_ref().filter(|(edited, _)| *edited == ch) {
+        let save = can_edit(controller).then(|| extra(Extra::NameSave(ch)));
+        let input = text_input(t("NAME"), typed)
+            .id(NAME_FIELD)
+            .on_input(move |typed| extra(Extra::NameEdit(ch, typed)))
+            .on_submit_maybe(save.clone())
+            .size(18)
+            .padding(8)
+            .align_x(Center)
+            .style(input_style);
+        let close = button(container(icon(Icon::Close, 14.0, 14.0, style::WHITE)).center(Fill))
+            .on_press(extra(Extra::NameCancel))
+            .width(40)
+            .height(super::form::BUTTON_HEIGHT)
+            .padding(0)
+            .style(style::solid(style::MENU_ITEM, style::WHITE));
+        let save = button(centered(t("SAVE"), 13.0))
+            .on_press_maybe(save)
+            .width(Fill)
+            .height(super::form::BUTTON_HEIGHT)
+            .padding(0)
+            .style(style::solid(style::ACCENT_YELLOW, style::BLACK));
+        return container(column![input, row![save, close].spacing(6)].spacing(8)).max_width(300).into();
+    }
+    let editable = can_edit(controller);
+    responsive(move |room| {
+        let name = channel.name.trim();
+        let room = Size::new((room.width - PENCIL_ROOM).max(40.0), room.height);
+        let shown = text(name)
+            .size(name_size(name, room))
+            .font(BOLD)
+            .color(style::WHITE)
+            .line_height(1.1)
+            .center()
+            .wrapping(text::Wrapping::WordOrGlyph);
+        let mut content = row![container(shown).max_width(room.width)].spacing(12).align_y(Center);
+        if editable {
+            content = content.push(icon(Icon::Pencil, 20.0, 20.0, style::SOFT_TEXT));
+        }
+        let open = button(content)
+            .on_press_maybe(editable.then_some(extra(Extra::NameOpen(ch))))
+            .padding([6, 2])
+            .style(style::ghost(style::PANEL_BG, style::WHITE));
+        container(open).center(Fill).into()
+    })
+    .into()
+}
+
+/// The largest lettering with which a name fits without breaking a word.
+fn name_size(name: &str, room: Size) -> f32 {
+    const SIZES: [f32; 7] = [40.0, 34.0, 28.0, 24.0, 20.0, 16.0, 13.0];
+    let fits = |size: f32| {
+        let per_line = (room.width / (size * 0.64)).floor() as usize;
+        let (mut lines, mut used) = (1, 0);
+        for word in name.split_whitespace().map(|w| w.chars().count()) {
+            if word > per_line {
+                return false;
+            }
+            if used > 0 && used + 1 + word > per_line {
+                (lines, used) = (lines + 1, word);
+            } else {
+                used += word + (used > 0) as usize;
+            }
+        }
+        lines as f32 * size * 1.1 <= room.height - 12.0
+    };
+    SIZES.into_iter().find(|size| fits(*size)).unwrap_or(11.0)
+}
+
 /// The channel name; typing changes it, ENTER or SAVE sends it to the mixer.
 fn name_editor<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Element<'a, InterfaceMessage> {
     let ch = channel.id;
@@ -375,11 +484,55 @@ pub fn short_hz(hz: u16) -> String {
     if hz >= 1000 { format!("{:.1}k", hz as f32 / 1000.0) } else { hz.to_string() }
 }
 
-/// RESET EQ, which needs a second click. Bluetooth has to be connected.
-pub fn reset_eq_button<'a>(controller: &FLOW8Controller, confirm: Confirm, message: Extra) -> Element<'a, InterfaceMessage> {
+/// Resets something with the second click. Bluetooth has to be connected.
+pub fn reset_button<'a>(
+    controller: &FLOW8Controller,
+    label: &'a str,
+    confirm: Confirm,
+    message: Extra,
+    useful: bool,
+) -> Element<'a, InterfaceMessage> {
     let armed = controller.extras.is_armed(&confirm);
-    let (label, color) = if armed { (t("CLICK AGAIN"), style::MUTE_RED) } else { (t("RESET EQ"), style::MENU_ITEM) };
-    small_button(label, can_edit(controller).then_some(InterfaceMessage::Extra(message)), color, style::WHITE, 104.0)
+    let (label, color) = if armed { (t("CLICK AGAIN"), style::MUTE_RED) } else { (label, style::MENU_ITEM) };
+    let ink = if useful { style::WHITE } else { style::DIM_TEXT };
+    let message = (useful && can_edit(controller)).then_some(InterfaceMessage::Extra(message));
+    page_button(label, message, color, ink)
+}
+
+/// The graph whose points change frequency, gain and width of a channel or an
+/// output (Bluetooth ID).
+pub fn dragged_curve<'a>(id: u8, bands: Vec<Band>, off: bool) -> Element<'a, InterfaceMessage> {
+    eq_curve(bands, off, move |band, hz, q, gain| InterfaceMessage::Extra(Extra::EqPoint(id, band as u8, hz, q, gain)))
+}
+
+/// The frequency under each column, numbered like the points of the curve.
+pub fn band_captions<'a>(freqs: &[u16], numbered: bool) -> impl Iterator<Item = Element<'a, InterfaceMessage>> + use<'a, '_> {
+    freqs.iter().enumerate().map(move |(i, hz)| {
+        band_label(if numbered { format!("{} · {hz} Hz", i + 1) } else { format!("{hz} Hz") })
+    })
+}
+
+/// Switches between columns and the curve with frequency and width.
+pub fn parametric_button<'a>(controller: &FLOW8Controller) -> Element<'a, InterfaceMessage> {
+    let on = controller.extras.prefs.full_parametric;
+    let (color, ink) = if on { (style::ACCENT_YELLOW, style::BLACK) } else { (style::MENU_ITEM, style::WHITE) };
+    hint(
+        page_button(t("PARAMETRIC"), Some(InterfaceMessage::Extra(Extra::Toggle(Pref::Parametric))), color, ink),
+        t("Parametric EQ: drag the points to any frequency, wheel or handles for Q"),
+    )
+}
+
+pub const BUTTON_HEIGHT: f32 = 38.0;
+
+/// The buttons in the bottom row of a page, all of one size.
+pub fn page_button<'a>(label: &'a str, message: Option<InterfaceMessage>, background: Color, ink: Color) -> Element<'a, InterfaceMessage> {
+    button(centered(label, 13.0))
+        .on_press_maybe(message)
+        .width(Fill)
+        .height(BUTTON_HEIGHT)
+        .padding(0)
+        .style(style::solid(background, ink))
+        .into()
 }
 
 pub fn small_button<'a>(
@@ -389,10 +542,10 @@ pub fn small_button<'a>(
     color: Color,
     width: f32,
 ) -> Element<'a, InterfaceMessage> {
-    button(centered(label, 11.0))
+    button(centered(label, 16.0))
         .on_press_maybe(message)
         .width(width)
-        .height(26)
+        .height(BUTTON_HEIGHT)
         .padding(0)
         .style(style::solid(background, color))
         .into()
@@ -400,21 +553,21 @@ pub fn small_button<'a>(
 
 /// Switches the whole EQ of a channel or output off and back, to compare.
 pub fn compare_button<'a>(controller: &FLOW8Controller, id: u8) -> Element<'a, InterfaceMessage> {
-    let off = controller.extras.any_band_off(id);
+    let off = controller.extras.eq_bypassed(id);
     let (label, color) = if off { (t("EQ IS OFF"), style::MUTE_RED) } else { (t("EQ IS ON"), style::MENU_ITEM) };
     let message = InterfaceMessage::Extra(Extra::EqAll(id));
-    hint(small_button(label, Some(message), color, style::WHITE, 116.0), t("Switches the EQ off and back on, to compare"))
+    hint(page_button(label, Some(message), color, style::WHITE), t("Switches the EQ off and back on, to compare"))
 }
 
 fn parametric_row<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> Element<'a, InterfaceMessage> {
     let ch = channel.id;
-    let editable = can_edit(controller);
+    let editable = can_edit(controller) && !controller.extras.eq_bypassed(ch);
     let eq = &channel.four_band_eq;
     let look = |foot: &str| KnobLook { track: style::MENU_ITEM, foot: foot.into(), ..KnobLook::default() };
     let bands = (0..4usize).map(|band| {
         let hz = eq.freqs[band];
-        let position = proto::freq_to_position(proto::PEQ_RANGES[band], hz);
-        let default = proto::freq_to_position(proto::PEQ_RANGES[band], FourBandEQ::default().freqs[band]);
+        let position = proto::freq_to_position(proto::EQ_RANGE, hz);
+        let default = proto::freq_to_position(proto::EQ_RANGE, FourBandEQ::default().freqs[band]);
         let freq = Knob::new(position, 0..=127, default, short_hz(hz), move |v| InterfaceMessage::Extra(Extra::PeqFreq(ch, band, v)))
             .look(look("Hz"))
             .enabled(editable)
@@ -438,11 +591,15 @@ fn parametric_row<'a>(controller: &'a FLOW8Controller, channel: &'a Channel) -> 
 /// The gain of each band, above its column of the EQ graph. A click switches
 /// the band off; its gain stays in brackets and comes back with the next one.
 pub fn band_values<'a>(controller: &FLOW8Controller, id: u8, values: &[u8], synced: &[bool]) -> Element<'a, InterfaceMessage> {
+    let bus = crate::ble_sync::bus_for_output(id).map(|(idx, _)| idx);
+    let low_cut = |band: u8| band == 0 && bus.is_some_and(|bus| controller.extras.low_cut(bus).is_some());
     even_row(values.iter().zip(synced).enumerate().map(|(band, (v, synced))| {
         let band = band as u8;
         let off = controller.extras.band_off(id, band);
         let (label, color) = match off {
+            Some(_) if low_cut(band) => (format!("{} ({})", t("OFF"), t("LOW CUT")), style::UNSYNCED),
             Some(gain) => (format!("{} ({})", t("OFF"), format_eq(gain).trim_end_matches(" dB")), style::UNSYNCED),
+            None if low_cut(band) => (t("LOW CUT").to_string(), style::ACCENT_YELLOW),
             None => (format_eq(*v), style::WHITE),
         };
         let mut r = row![].spacing(4).align_y(Center);
@@ -452,7 +609,7 @@ pub fn band_values<'a>(controller: &FLOW8Controller, id: u8, values: &[u8], sync
         let size = if off.is_some() { 12 } else { 14 };
         r = r.push(text(label).size(size).font(BOLD).color(color).wrapping(text::Wrapping::None));
         let switch = button(r)
-            .on_press(InterfaceMessage::Extra(Extra::EqBand(id, band)))
+            .on_press_maybe((!controller.extras.eq_bypassed(id)).then_some(InterfaceMessage::Extra(Extra::EqBand(id, band))))
             .padding([2, 6])
             .style(style::solid(style::SIDEBAR_BG, color));
         container(switch).center_x(Fill).into()
@@ -466,4 +623,18 @@ pub fn band_label<'a>(label: String) -> Element<'a, InterfaceMessage> {
 
 pub fn even_row<'a>(items: impl Iterator<Item = Element<'a, InterfaceMessage>>) -> iced::widget::Row<'a, InterfaceMessage> {
     iced::widget::Row::with_children(items.collect::<Vec<_>>()).width(Fill)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_shrink_until_they_fit() {
+        let wide = Size::new(280.0, 118.0);
+        assert_eq!(name_size("BASS", wide), 40.0);
+        assert!(name_size("ACOUSTIC GUITAR", wide) >= 34.0, "two lines");
+        assert!(name_size("ABCDEFGHIJKLMNOPQRST", wide) < 24.0, "one long word");
+        assert!(name_size("ACOUSTIC GUITAR", Size::new(60.0, 118.0)) <= 13.0);
+    }
 }

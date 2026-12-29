@@ -980,7 +980,7 @@ MeterRequest channel bytes: low nibble = channel ID; `0x40` = input, mono; `0xC0
 | 8–9 | USB/BT L/R |
 | 10–11 | Main L/R |
 
-The eighth channel is the output whose layer is open: `CF`, `4A`, `4B`, `4C` or `4D`. This program does the same. Values that were not asked for are filled with 191 (0 dB). The stream can pause for more than 3 s while many faders move.
+The eighth channel is the output whose layer is open: `CF`, `4A`, `4B`, `4C` or `4D`. This program does the same, but asks for `40 41 42 43 C4 C5 46 CF 4A 4B 4C 4D` while the faders of all outputs are on the screen. More than 15 values in one request stop the stream, and only the first eight channels have a gain reduction (read from the firmware). Values that were not asked for are filled with 191 (0 dB). The stream can pause for more than 3 s while many faders move.
 
 `gain_reduction` holds two bits per channel, 0 (none) to 3 (strong): bits 0–1 are input 1, bits 12–13 USB/BT, bits 14–15 the output (read from the app).
 

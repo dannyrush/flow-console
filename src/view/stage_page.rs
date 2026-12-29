@@ -60,7 +60,7 @@ pub fn view_stage(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage>
         });
     row![
         container(board).padding(12).width(Fill).height(Fill).style(style::bg(style::STRIP_LIGHT)),
-        if editing { align_column() } else { row![master_column(controller), phones_column(controller)].into() }
+        if editing { align_column() } else { row![master_column(controller, MASTER_WIDTH), phones_column(controller)].into() }
     ]
     .width(Fill)
     .height(Fill)

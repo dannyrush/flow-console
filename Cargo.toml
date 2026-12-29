@@ -1,6 +1,6 @@
 [package]
 name = "flow-console"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2021"
 authors = ["Damian Zbroiński (dannyrush)", "Abel Rocha Espinosa <abel.espinosa@alumni.usp.br>"]
 rust-version = "1.85"

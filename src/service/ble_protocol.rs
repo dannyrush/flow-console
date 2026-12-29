@@ -315,18 +315,16 @@ pub fn low_cut_hz_to_cc(hz: u16) -> u8 {
     ((hz as f32 - 20.0) * 127.0 / 580.0).round().clamp(0.0, 127.0) as u8
 }
 
-/// Frequency range of each band of the channel EQ, as in the mobile app.
-pub const PEQ_RANGES: [(u16, u16); 4] = [(20, 200), (200, 1500), (1500, 8000), (8000, 18000)];
+/// Every band of every EQ can go anywhere the ear can.
+pub const EQ_RANGE: (u16, u16) = (20, 20_000);
+/// Low cut of an output: its first band with a Q of 0. The gain means nothing then.
+pub const LOW_CUT_Q: u8 = 0;
+pub const LOW_CUT_RANGE: (u16, u16) = (20, 600);
 
 /// Usual centre of each band of the output EQ.
 pub const GEQ_FREQS: [u16; 9] = [63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 /// Their usual width (1.0), as a Q byte.
 pub const GEQ_Q: u8 = 8;
-/// Range of each of those bands: half way to its neighbours.
-pub const GEQ_RANGES: [(u16, u16); 9] = [
-    (45, 89), (89, 177), (177, 354), (354, 707), (707, 1414), (1414, 2828), (2828, 5657), (5657, 11314), (11314, 18000),
-];
-
 /// Position 0…127 of a frequency within its band, on a logarithmic scale.
 pub fn freq_to_position((low, high): (u16, u16), hz: u16) -> u8 {
     let t = (hz.clamp(low, high) as f32 / low as f32).ln() / (high as f32 / low as f32).ln();
@@ -496,8 +494,23 @@ pub fn fx_setup(fx: &FxState) -> Vec<u8> {
 pub fn meter_request(output: u8) -> Vec<u8> {
     let mut channels = METER_REQUEST_INPUTS.to_vec();
     channels.push(if output == OUT_MAIN { 0xC0 } else { 0x40 } | output);
+    meter_channels(&channels)
+}
+
+/// The inputs, MAIN and the outputs next to it. The mixer has room for 15
+/// values and stops all meters when more are asked for, so USB/BT is only
+/// measured on the left. MAIN stays eighth, the last with a reduction.
+pub fn meter_request_all() -> Vec<u8> {
+    let mut channels = METER_REQUEST_INPUTS.to_vec();
+    channels[6] = 0x46;
+    channels.push(0xC0 | OUT_MAIN);
+    channels.extend([OUT_MON1, OUT_MON2, OUT_FX1, OUT_FX2].map(|id| 0x40 | id));
+    meter_channels(&channels)
+}
+
+fn meter_channels(channels: &[u8]) -> Vec<u8> {
     let mut payload = vec![channels.len() as u8];
-    payload.extend_from_slice(&channels);
+    payload.extend_from_slice(channels);
     payload.resize(1 + 15, 0);
     frame(CMD_METER_REQUEST, &payload)
 }
@@ -999,9 +1012,24 @@ pub const LEVEL_0_DB: u8 = 191;
 pub struct MeterUpdate {
     pub levels: [u8; 15],
     pub reduction: u16,
+    /// MON1, MON2, FX1 and FX2, when they were asked for as well.
+    pub beside_main: Option<[u8; 4]>,
 }
 
 impl MeterUpdate {
+    /// An answer to `meter_request_all`, put into the usual order. None for
+    /// one that was still on its way for the shorter request: the mixer fills
+    /// what was not asked for with 0 dB.
+    pub fn with_outputs(self) -> Option<Self> {
+        let l = self.levels;
+        if l[12..] == [LEVEL_0_DB; 3] {
+            return None;
+        }
+        let mut levels = l;
+        (levels[9], levels[10], levels[11]) = (l[8], l[9], l[10]);
+        Some(Self { levels, beside_main: Some([l[11], l[12], l[13], l[14]]), ..self })
+    }
+
     /// 0 (none) … 3 (strong) for inputs 0–6; 7 is the output.
     pub fn reduction(&self, channel: usize) -> u8 {
         (self.reduction >> (2 * channel)) as u8 & 3
@@ -1026,7 +1054,7 @@ impl MeterUpdate {
 
 pub fn parse_meters(p: &[u8]) -> Option<MeterUpdate> {
     let mut r = Reader::new(p);
-    Some(MeterUpdate { levels: r.bytes::<15>()?, reduction: r.u16()? })
+    Some(MeterUpdate { levels: r.bytes::<15>()?, reduction: r.u16()?, beside_main: None })
 }
 
 #[cfg(test)]
@@ -1042,9 +1070,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn all_outputs_fit_into_one_meter_request() {
+        let request = meter_request_all();
+        let channels = &request[3..3 + request[2] as usize];
+        let values: usize = channels.iter().map(|c| if c & 0x80 != 0 { 2 } else { 1 }).sum();
+        assert_eq!((values, channels[7]), (15, 0xCF));
+        assert_eq!(request.len(), meter_request(OUT_MAIN).len());
+        let m = MeterUpdate { levels: std::array::from_fn(|i| i as u8), reduction: 0, beside_main: None }.with_outputs().unwrap();
+        assert_eq!((&m.levels[..12], m.beside_main), (&[0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10][..], Some([11, 12, 13, 14])));
+        let mut old = MeterUpdate { levels: [9; 15], reduction: 0, beside_main: None };
+        old.levels[12..].fill(LEVEL_0_DB);
+        assert_eq!(old.with_outputs(), None);
+    }
+
+    #[test]
     fn clipping_is_seen_on_either_side() {
         let clips = |i: usize, stereo| {
-            let mut m = MeterUpdate { levels: [0; 15], reduction: 0 };
+            let mut m = MeterUpdate { levels: [0; 15], reduction: 0, beside_main: None };
             m.levels[i] = 191;
             (0..8).filter(|&ch| m.clips(ch, stereo)).collect::<Vec<_>>()
         };
@@ -1052,14 +1094,6 @@ pub(crate) mod tests {
         assert_eq!(seen, [[0], [1], [2], [3], [4], [4], [5], [5], [6], [6], [7], [7]]);
         // The second value means nothing for an output that is mono.
         assert!(clips(11, false).is_empty());
-    }
-
-    #[test]
-    fn output_eq_bands_hold_their_usual_frequency() {
-        for (hz, (low, high)) in GEQ_FREQS.into_iter().zip(GEQ_RANGES) {
-            assert!(low < hz && hz < high);
-            assert!(freq_to_position((low, high), hz) > 30);
-        }
     }
 
     #[test]
@@ -1198,17 +1232,18 @@ pub(crate) mod tests {
 
     #[test]
     fn eq_positions_cover_each_band() {
-        for (band, (low, high)) in PEQ_RANGES.into_iter().enumerate() {
-            assert_eq!(position_to_freq(PEQ_RANGES[band], 0), low);
-            assert_eq!(position_to_freq(PEQ_RANGES[band], 127), high);
+        for range in [EQ_RANGE, LOW_CUT_RANGE] {
+            let (low, high) = range;
+            assert_eq!(position_to_freq(range, 0), low);
+            assert_eq!(position_to_freq(range, 127), high);
             // One step of the wheel always moves on, also where 1 Hz is coarser.
             let mut hz = low;
             while hz < high {
-                let next = freq_turned(PEQ_RANGES[band], hz, freq_to_position(PEQ_RANGES[band], hz) + 1);
-                assert!(next > hz, "band {band}: stuck at {hz} Hz");
+                let next = freq_turned(range, hz, freq_to_position(range, hz) + 1);
+                assert!(next > hz, "{range:?}: stuck at {hz} Hz");
                 hz = next;
             }
-            assert_eq!(freq_turned(PEQ_RANGES[band], high, 126) < high, true);
+            assert_eq!(freq_turned(range, high, 126) < high, true);
         }
         for cc in 0..=127 {
             assert_eq!(low_cut_hz_to_cc(low_cut_cc_to_hz(cc)), cc);

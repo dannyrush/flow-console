@@ -1,15 +1,16 @@
 use super::icons::{icon, Icon};
 use crate::lang::{t, tf};
-use super::style::{self, BOLD, MASTER_WIDTH, PHONES_WIDTH};
+use super::mixer_page::Outputs;
+use super::style::{self, BOLD, PHONES_WIDTH};
 use crate::model::{
     flow8::FLOW8Controller,
     message::InterfaceMessage,
     page::{MixTarget, Page},
 };
-use crate::extras::Extra;
+use crate::extras::{Extra, Pref};
 use crate::service::ble::BleStatus;
 use iced::{
-    widget::{button, column, container, row, text, tooltip, tooltip::Position, Space},
+    widget::{button, column, container, responsive, row, text, tooltip, tooltip::Position, Space},
     Center, Color, Element, Fill, Length,
 };
 
@@ -44,6 +45,12 @@ fn drop_center(label: iced::widget::Text<'_>, size: f32) -> Element<'_, Interfac
 }
 
 pub fn view_top_bar(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
+    let bar = responsive(move |area| top_bar(controller, area.width));
+    container(bar).height(Length::Fixed(TOP_BAR_HEIGHT + TOP_BAR_GAP)).into()
+}
+
+fn top_bar(controller: &FLOW8Controller, width: f32) -> Element<'_, InterfaceMessage> {
+    let outputs = Outputs::new(controller, width);
     let gear = button(container(icon(Icon::Gear, 26.0, 26.0, style::WHITE)).center(Fill))
         .on_press(InterfaceMessage::NavigateTo(Page::Snapshots))
         .width(56)
@@ -59,7 +66,23 @@ pub fn view_top_bar(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
         .style(style::round(style::BT_GREY));
     let lock = tooltip(lock, tip_box(t("Lock the screen").to_string()), Position::Bottom);
 
-    let left = row![bt_button(controller), mode_switch(controller), lock]
+    // Only MAIN has room for the other outputs.
+    let ready = controller.current_page == Page::Mixer && controller.mix_target == MixTarget::Main;
+    let ink = match (ready, outputs.open) {
+        (false, _) => style::DIM_TEXT,
+        (true, false) => style::WHITE,
+        (true, true) => style::BLACK,
+    };
+    let slide = button(container(icon(Icon::Faders, 17.0, 17.0, ink)).center(Fill))
+        .on_press_maybe(ready.then_some(InterfaceMessage::Extra(Extra::Toggle(Pref::AllOutputs))))
+        .width(30)
+        .height(30)
+        .padding(0)
+        .style(style::round(if outputs.open { style::ACCENT_YELLOW } else { style::BT_GREY }));
+    let slide_tip = if outputs.open { t("Hide MON1, MON2, FX1 and FX2") } else { t("Show the faders of MON1, MON2, FX1 and FX2 next to MAIN") };
+    let slide = tooltip(slide, tip_box(slide_tip.to_string()), Position::Bottom);
+
+    let left = row![bt_button(controller), mode_switch(controller), lock, slide]
         .spacing(8)
         .align_y(Center)
         .height(Fill)
@@ -67,7 +90,9 @@ pub fn view_top_bar(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
 
     // Five tabs of exactly the same size.
     let mut tabs = row![].spacing(4).height(Fill).padding([7, 8]);
-    for target in MixTarget::TABS {
+    // With the other outputs open in a small window, their headers do the same.
+    let crowded = outputs.open && width - outputs.master - 4.0 * outputs.strip - PHONES_WIDTH < 580.0;
+    for target in MixTarget::TABS.into_iter().filter(|_| !crowded) {
         let selected = controller.mix_target == target;
         let color = tab_color(target);
         let tab = button(centered(target.tab_label(), 15.0))
@@ -86,7 +111,7 @@ pub fn view_top_bar(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
     let output = controller.buses[controller.mix_target.bus_index() as usize].index;
     let master_header = button(centered(controller.mix_target.master_label(), 17.0))
         .on_press(InterfaceMessage::NavigateTo(Page::Bus(output)))
-        .width(Length::Fixed(MASTER_WIDTH))
+        .width(Length::Fixed(outputs.master))
         .height(Fill)
         .padding(0)
         .style(style::square(tab_color(controller.mix_target), style::STRIP_TEXT));
@@ -108,8 +133,17 @@ pub fn view_top_bar(controller: &FLOW8Controller) -> Element<'_, InterfaceMessag
                 .height(Fill)
                 .style(style::bg(style::TOPBAR_BG)),
             master_header,
-            phones_header
         ]
+        .extend(MixTarget::BESIDE_MAIN.into_iter().filter(|_| outputs.open).map(|target| {
+            button(centered(target.tab_label(), 15.0))
+                .on_press(InterfaceMessage::SelectMixTarget(target))
+                .width(Length::Fixed(outputs.strip))
+                .height(Fill)
+                .padding(0)
+                .style(style::square(style::SIDEBAR_BG, tab_color(target)))
+                .into()
+        }))
+        .push(phones_header)
         .height(Length::Fixed(TOP_BAR_HEIGHT)),
         container(Space::new().height(TOP_BAR_GAP)).width(Fill).style(style::bg(style::APP_BG)),
     ]

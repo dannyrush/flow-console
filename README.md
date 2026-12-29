@@ -13,12 +13,13 @@ An unofficial desktop controller for the Behringer FLOW 8 mixer, working over Bl
 ## What it does
 
 * **Works over Bluetooth, no cable needed.** The program reads the whole state of the mixer when it connects and follows every change made on the mixer itself.
-* **MIXER**: faders, mute, solo, balance and live level meters, with separate layers for MAIN, MON1, MON2, FX1 and FX2.
+* **MIXER**: faders, mute, solo, balance and live level meters, with separate layers for MAIN, MON1, MON2, FX1 and FX2. The faders of all outputs can stand next to MAIN, so that every level is on one screen.
 * **Outputs**: mute and solo for MAIN, MON1, MON2 and the headphones, and a delay for loudspeakers further away.
 * **PHONES**: a fader for the headphone output, which the mobile app does not have.
 * **STAGE**: one big knob per channel, arranged the way you like.
-* **Channel page**: gain, low cut, compressor, 48 V, phase, 4-band EQ (optionally fully parametric) with bands that can be switched off to compare, channel name. Store your own settings, such as "my vocals", and load them onto any channel.
-* **Bus pages**: level, balance, limiter and 9-band EQ for MAIN and the monitors; preset, parameters and tap tempo for the effects.
+* **Channel page**: gain, low cut, compressor, 48 V, phase, 4-band EQ with bands that can be switched off to compare, channel name. Store your own settings, such as "my vocals", and load them onto any channel.
+* **Parametric EQ**: a curve for channels and outputs, with points you drag with the mouse or a finger to set frequency, gain and Q.
+* **Bus pages**: level, balance, limiter and 9-band EQ for MAIN and the monitors, whose first band can be a low cut; preset, parameters and tap tempo for the effects.
 * **Snapshots**: load, save, rename and delete the 15 snapshots in the mixer, and keep any number of mixes on the computer.
 * **Stereo pairs**: inputs 1 + 2 and 3 + 4 can move together.
 * **Touch screens**: several fingers at once, and a screen lock against accidental touches.
@@ -31,7 +32,8 @@ An unofficial desktop controller for the Behringer FLOW 8 mixer, working over Bl
 | | |
 |---|---|
 | ![STAGE](./resources/screenshots/stage.png) STAGE | ![Channel page](./resources/screenshots/channel.png) Channel page |
-| ![Effects](./resources/screenshots/effects.png) Effects | ![Snapshots](./resources/screenshots/snapshots.png) Snapshots |
+| ![Output page](./resources/screenshots/output.png) Parametric EQ and low cut on MAIN | ![Effects](./resources/screenshots/effects.png) Effects |
+| ![Snapshots](./resources/screenshots/snapshots.png) Snapshots | |
 
 ## Requirements
 

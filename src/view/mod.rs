@@ -1,6 +1,7 @@
 pub mod bus_page;
 pub mod channel_page;
 pub mod controls;
+pub mod eq_curve;
 pub mod eq_page;
 pub mod form;
 pub mod fx_page;

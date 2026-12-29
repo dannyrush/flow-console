@@ -64,6 +64,8 @@ pub enum MixTarget {
 }
 
 impl MixTarget {
+    /// The outputs that can stand next to MAIN.
+    pub const BESIDE_MAIN: [MixTarget; 4] = [MixTarget::Mon1, MixTarget::Mon2, MixTarget::Fx1, MixTarget::Fx2];
     pub const TABS: [MixTarget; 5] = [MixTarget::Fx1, MixTarget::Fx2, MixTarget::Mon1, MixTarget::Mon2, MixTarget::Main];
 
     /// Index into `FLOW8Controller::buses`.

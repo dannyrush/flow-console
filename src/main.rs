@@ -208,6 +208,17 @@ fn demo_variant(controller: &mut FLOW8Controller) {
                 }
                 Extra::SendMute(1, service::ble_protocol::OUT_FX1)
             }
+            "bypass" => {
+                for id in [2, service::ble_protocol::OUT_MAIN] {
+                    extras::update(controller, Extra::EqAll(id));
+                }
+                continue;
+            }
+            "naming" => Extra::NameOpen(2),
+            "outputs" => {
+                controller.extras.global.mon_stereo_link = true;
+                Extra::Toggle(Pref::AllOutputs)
+            }
             "nomute" => Extra::Toggle(Pref::ShowMute),
             "known" => {
                 controller.extras.prefs.connected_before = true;
@@ -222,6 +233,17 @@ fn demo_variant(controller: &mut FLOW8Controller) {
     }
     let widths = [service::ble_protocol::GEQ_Q; 9];
     controller.extras.geq = [Some((service::ble_protocol::GEQ_FREQS, widths)); 3];
+    if std::env::var("FLOW8_VARIANT").is_ok_and(|v| v.contains("curve")) {
+        let main = service::ble_protocol::OUT_MAIN;
+        let points = [(0, 0, 110, 0, 50), (0, 1, 420, 12, 46), (0, 2, 3200, 9, 84), (0, 3, 11000, 0, 78), (main, 2, 260, 14, 44), (main, 5, 1900, 10, 76), (main, 7, 7000, 12, 82)];
+        for (id, band, hz, q, gain) in points {
+            extras::update(controller, Extra::EqPoint(id, band, hz, q, gain));
+        }
+    }
+    if std::env::var("FLOW8_VARIANT").is_ok_and(|v| v.contains("lowcut")) {
+        extras::update(controller, Extra::LowCutMode(0, true));
+        extras::update(controller, Extra::GeqFreq(0, 0, 60));
+    }
     controller.extras.global.last_snapshot = 1;
     controller.snapshot_names[0] = Some("KONCERT".into());
     controller.snapshot_names[1] = Some("PRÓBA".into());
@@ -412,9 +434,12 @@ fn update_program(controller: &mut FLOW8Controller, message: InterfaceMessage) -
         InterfaceMessage::ShowWindow(None) => Task::none(),
         message => {
             let tick = matches!(message, InterfaceMessage::Tick);
+            let typing = matches!(message, InterfaceMessage::Extra(extras::Extra::NameOpen(_)));
             update(controller, message);
             if tick {
                 tray_tick(controller)
+            } else if typing {
+                iced::widget::operation::focus(view::channel_page::NAME_FIELD)
             } else {
                 Task::none()
             }
@@ -505,8 +530,11 @@ fn update(controller: &mut FLOW8Controller, message: InterfaceMessage) {
             return;
         }
     }
+    if extras::eq_locked(controller, &message) {
+        return;
+    }
     // The other input of a stereo pair, from where both are now.
-    let partner = extras::for_partner(controller, &message);
+    let partner = extras::for_partner(controller, &message).filter(|m| !extras::eq_locked(controller, m));
     change(controller, message);
     if let Some(message) = partner {
         change(controller, message);
@@ -598,6 +626,9 @@ fn animate_demo_meters(controller: &mut FLOW8Controller) {
         let level = wobble(10.0 + side as f32 * 0.4) * main_fader;
         update(slot, level);
     }
+    for (i, slot) in controller.meters.beside_main.iter_mut().enumerate() {
+        update(slot, wobble(20.0 + i as f32 * 1.7) * controller.buses[i + 1].bus_strip.level as f32 / 127.0);
+    }
     let step = (t * 0.3) as u8;
     controller.meters.clipped[2] = Some(std::time::Instant::now());
     controller.meters.reduction = std::array::from_fn(|i| if i % 3 == 1 { 1 + (step + i as u8) % 3 } else { 0 });
@@ -614,6 +645,7 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
         InterfaceMessage::Fader { .. } => {}
         InterfaceMessage::NavigateTo(page) => {
             controller.extras.presets_open = false;
+            controller.extras.name_edit = None;
             controller.current_page = page;
         }
         InterfaceMessage::Extra(message) => extras::update(controller, message),

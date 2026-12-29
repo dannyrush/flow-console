@@ -19,6 +19,12 @@ pub enum Icon {
     Fx,
     Back,
     Close,
+    Pencil,
+    /// A bump, for a normal EQ band, and the slope of a low cut.
+    Peak,
+    LowCut,
+    /// Three faders, for the outputs that stand next to MAIN.
+    Faders,
     /// A closed padlock.
     Lock,
     /// Nine squares.
@@ -183,6 +189,25 @@ impl<M> canvas::Program<M> for IconCanvas {
                 frame.stroke(&polyline(&[(0.24, 0.17), (0.06, 0.5)], at), bold);
             }
             Icon::Back => frame.stroke(&polyline(&[(0.18, -0.42), (-0.18, 0.0), (0.18, 0.42)], at), line(s * 0.1)),
+            Icon::Pencil => {
+                let shaft = polyline(&[(-0.42, 0.42), (-0.34, 0.14), (0.22, -0.42), (0.42, -0.22), (-0.14, 0.34), (-0.42, 0.42)], at);
+                frame.stroke(&shaft, line(s * 0.08));
+                frame.stroke(&polyline(&[(0.08, -0.28), (0.28, -0.08)], at), line(s * 0.08));
+            }
+            Icon::Peak => {
+                let bump = [(-0.48, 0.25), (-0.28, 0.2), (-0.12, -0.12), (0.0, -0.3), (0.12, -0.12), (0.28, 0.2), (0.48, 0.25)];
+                frame.stroke(&polyline(&bump, at), line(s * 0.1));
+            }
+            Icon::LowCut => {
+                let slope = [(-0.48, 0.35), (-0.28, 0.0), (-0.12, -0.18), (0.06, -0.25), (0.48, -0.25)];
+                frame.stroke(&polyline(&slope, at), line(s * 0.1));
+            }
+            Icon::Faders => {
+                for (x, y) in [(-0.34, 0.16), (0.0, -0.18), (0.34, 0.06)] {
+                    frame.stroke(&polyline(&[(x, -0.44), (x, 0.44)], at), line(s * 0.07));
+                    frame.stroke(&polyline(&[(x - 0.12, y), (x + 0.12, y)], at), line(s * 0.18));
+                }
+            }
             Icon::Close => {
                 frame.stroke(&polyline(&[(-0.4, -0.4), (0.4, 0.4)], at), line(s * 0.11));
                 frame.stroke(&polyline(&[(0.4, -0.4), (-0.4, 0.4)], at), line(s * 0.11));

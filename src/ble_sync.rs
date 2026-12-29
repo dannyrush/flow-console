@@ -250,6 +250,7 @@ pub fn drain_events(controller: &mut FLOW8Controller, apply: &mut dyn FnMut(&mut
         controller.meters = Default::default();
         controller.meter_input = None;
         controller.meter_output = proto::OUT_MAIN;
+        controller.meter_all = false;
         controller.extras.disconnected();
     }
     choose_output_meter(controller);
@@ -263,10 +264,19 @@ fn choose_output_meter(controller: &mut FLOW8Controller) {
         _ => controller.mix_target.bus_index(),
     };
     let output = output_for_bus(bus);
-    if output != controller.meter_output
+    let all = controller.outputs_open();
+    let request = if all { proto::meter_request_all() } else { proto::meter_request(output) };
+    if (output, all) != (controller.meter_output, controller.meter_all)
         && controller.ble_status == BleStatus::Connected
-        && send_packet(controller, proto::meter_request(output))
+        && send_packet(controller, request)
     {
+        controller.meter_all = all;
+        controller.meters.beside_main = Default::default();
+        controller.meters.beside_clipped = Default::default();
+        if output == controller.meter_output {
+            // MAIN goes on.
+            return;
+        }
         controller.meter_output = output;
         controller.meters.output = Default::default();
         controller.meters.clipped[7] = None;
@@ -290,7 +300,10 @@ fn apply_event(
             log!("[BLE] Received {} snapshot names", names.len());
             controller.snapshot_names = names;
         }
-        BleEvent::Meters(values) => controller.meter_input = Some(values),
+        BleEvent::Meters(values) => {
+            let values = if controller.meter_all { values.with_outputs() } else { Some(values) };
+            controller.meter_input = values.or(controller.meter_input);
+        }
         BleEvent::Mixer(state) => {
             log!(
                 "[BLE] Mixer state: {} inputs, {} outputs, {} FX",
@@ -350,6 +363,7 @@ fn apply_event(
                             (*f, *w) = (freq, q);
                         }
                     }
+                    controller.extras.low_cut_reported(idx);
                     apply(controller, InterfaceMessage::BusNineBandEq(idx, bus_id, band, cc));
                 }
             } else if input_ok(id) && !recently_sent(controller, proto::CMD_CHANNEL_PEQ, id, band) {
@@ -555,9 +569,18 @@ fn apply_output(
             apply(controller, msg);
         }
     }
-    if let Some(geq) = controller.extras.geq.get_mut(idx as usize) {
+    if let Some(Some((mut freqs, mut qs))) = controller.extras.geq.get(idx as usize).copied() {
+        for band in 0..9 {
+            // An older report must not undo what was just changed here.
+            if !recently_sent(controller, proto::CMD_CHANNEL_GEQ, s.id, band as u8) {
+                (freqs[band], qs[band]) = (s.geq_freq[band], s.geq_q[band]);
+            }
+        }
+        controller.extras.geq[idx as usize] = Some((freqs, qs));
+    } else if let Some(geq) = controller.extras.geq.get_mut(idx as usize) {
         *geq = Some((s.geq_freq, s.geq_q));
     }
+    controller.extras.low_cut_reported(idx);
     let bus = &mut controller.buses[idx as usize];
     (bus.is_muted, bus.is_soloed) = (s.muted, s.solo);
     if !recently_sent(controller, proto::CMD_CHANNEL_DELAY, s.id, 0) {
@@ -657,6 +680,14 @@ fn animate_meters(controller: &mut FLOW8Controller) {
     }
     m.output[0] = glide(m.output[0], v[10], dt);
     m.output[1] = if controller.meter_output == proto::OUT_MAIN { glide(m.output[1], v[11], dt) } else { None };
+    if let Some(levels) = update.beside_main.filter(|_| controller.meter_all) {
+        for (i, level) in levels.into_iter().enumerate() {
+            m.beside_main[i] = glide(m.beside_main[i], level, dt);
+            if level >= proto::LEVEL_0_DB {
+                m.beside_clipped[i] = Some(now);
+            }
+        }
+    }
     m.reduction = std::array::from_fn(|i| update.reduction(i));
     let stereo = controller.meter_output == proto::OUT_MAIN;
     for (i, clipped) in m.clipped.iter_mut().enumerate() {

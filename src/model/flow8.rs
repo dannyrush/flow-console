@@ -28,9 +28,18 @@ pub struct Meters {
     pub reduction: [u8; 8],
     /// When each of them was last too loud.
     pub clipped: [Option<std::time::Instant>; 8],
+    /// MON1, MON2, FX1 and FX2 next to MAIN, and when they were too loud.
+    pub beside_main: [Option<MeterReading>; 4],
+    pub beside_clipped: [Option<std::time::Instant>; 4],
 }
 
 impl Meters {
+    /// The lamp of an output next to MAIN; the mixer does not tell what its
+    /// limiter does.
+    pub fn beside_dynamics(&self, i: usize) -> Dynamics {
+        Dynamics { reduction: 0, clip: self.beside_clipped[i].is_some_and(|t| t.elapsed() < CLIP_HOLD) }
+    }
+
     pub fn dynamics(&self, i: usize) -> Dynamics {
         let clip = self.clipped[i].is_some_and(|t| t.elapsed() < CLIP_HOLD);
         Dynamics { reduction: self.reduction[i], clip }
@@ -70,6 +79,8 @@ pub struct FLOW8Controller {
     pub meter_input: Option<crate::service::ble_protocol::MeterUpdate>,
     /// The output (BLE ID) whose meter the mixer reports.
     pub meter_output: u8,
+    /// The mixer was asked for the outputs next to MAIN as well.
+    pub meter_all: bool,
     pub meter_last_frame: Option<std::time::Instant>,
     /// When RESET was clicked once and waits for the confirming click.
     pub reset_armed_at: Option<std::time::Instant>,
@@ -91,6 +102,13 @@ const CHANNEL_RANGE: RangeInclusive<u8> = 0..=6;
 const BUS_RANGE: RangeInclusive<u8> = 7..=11;
 
 impl FLOW8Controller {
+    /// Whether the faders of the other outputs stand next to MAIN now.
+    pub fn outputs_open(&self) -> bool {
+        self.extras.prefs.all_outputs
+            && self.mix_target == crate::model::page::MixTarget::Main
+            && self.current_page == Page::Mixer
+    }
+
     /// The mixer's exact byte behind the level `cc`, unless the level has
     /// changed since it was reported.
     pub fn exact_level(&self, source: u8, output: u8, cc: u8) -> Option<u8> {
@@ -208,6 +226,7 @@ impl FLOW8Controller {
             level_bytes: Default::default(),
             meter_input: None,
             meter_output: crate::service::ble_protocol::OUT_MAIN,
+            meter_all: false,
             meter_last_frame: None,
             extras: Default::default(),
             tray: None,

@@ -188,6 +188,18 @@ pub fn square(background: Color, text: Color) -> impl Fn(&Theme, button::Status)
     }
 }
 
+/// The BACK column, which gets darker under the pointer.
+pub fn sidebar(_: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Hovered => rgb(0x0E, 0x0E, 0x10),
+        button::Status::Pressed => BLACK,
+        _ => SIDEBAR_BG,
+    };
+    let mut s = flat(background, WHITE, None, button::Status::Active);
+    s.border.radius = Radius::from(0.0);
+    s
+}
+
 /// Round Bluetooth button.
 pub fn round(background: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {

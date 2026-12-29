@@ -20,7 +20,7 @@ use iced::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const DOUBLE_CLICK: Duration = Duration::from_millis(350);
+pub const DOUBLE_CLICK: Duration = Duration::from_millis(350);
 
 /// What the compressor (or limiter) of a channel does and whether it is too loud.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -171,7 +171,7 @@ pub fn set_gestures(finer: bool, circular: bool) {
     CIRCULAR.store(circular, Ordering::Relaxed);
 }
 
-fn fineness() -> f32 {
+pub fn fineness() -> f32 {
     if FINER.load(Ordering::Relaxed) {
         FINE
     } else {
@@ -186,7 +186,7 @@ fn sweep_between(from: f32, to: f32) -> f32 {
     turn / KNOB_SWEEP.to_radians()
 }
 
-fn wheel_steps(delta: &ScrollDelta) -> f32 {
+pub fn wheel_steps(delta: &ScrollDelta) -> f32 {
     match delta {
         ScrollDelta::Lines { y, .. } => y.signum(),
         ScrollDelta::Pixels { y, .. } => {
@@ -203,7 +203,7 @@ fn clamp_u8(v: f32, min: u8, max: u8) -> u8 {
     v.round().clamp(min as f32, max as f32) as u8
 }
 
-fn label(frame: &mut Frame, content: impl Into<String>, at: Point, size: f32, color: Color) {
+pub fn label(frame: &mut Frame, content: impl Into<String>, at: Point, size: f32, color: Color) {
     frame.fill_text(canvas::Text {
         content: content.into(),
         position: Point::new(at.x, at.y + size * style::FONT_DROP),
@@ -559,8 +559,11 @@ where
         }
 
         if !self.caption.is_empty() {
-            let at = Point::new(g.track_x.max(CAPTION_HALF), bounds.height - CAPTION_ROOM / 2.0);
-            label(&mut frame, self.caption.as_str(), at, 12.0, self.label_color);
+            // In a very narrow strip the number stands without its unit.
+            let tight = bounds.width < 2.0 * CAPTION_HALF;
+            let caption = if tight { self.caption.trim_end_matches(" dB") } else { self.caption.as_str() };
+            let x = if tight { g.track_x } else { g.track_x.max(CAPTION_HALF) };
+            label(&mut frame, caption, Point::new(x, bounds.height - CAPTION_ROOM / 2.0), 12.0, self.label_color);
         }
 
         // Meter bar(s).
@@ -1000,21 +1003,39 @@ where
 
 pub struct EqGraph<F> {
     values: Vec<u8>,
+    /// The whole EQ is off: nothing can be dragged.
+    off: bool,
+    /// The first column moves the frequency of a low cut, lowest at the bottom.
+    low_cut: bool,
     on_change: F,
 }
 
 /// Interactive EQ: one column per band, values 0..=127 with 64 = flat.
-pub fn eq_graph<'a, M: 'a, F>(values: Vec<u8>, on_change: F) -> Element<'a, M>
+pub fn eq_graph<'a, M: 'a, F>(values: Vec<u8>, off: bool, low_cut: bool, on_change: F) -> Element<'a, M>
 where
     F: Fn(usize, u8) -> M + 'a,
 {
-    canvas::Canvas::new(EqGraph { values, on_change })
+    canvas::Canvas::new(EqGraph { values, off, low_cut, on_change })
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
 }
 
 const EQ_FLAT: u8 = 64;
+/// Dims the graph of an EQ that is switched off, and says so.
+pub fn eq_off_cover(frame: &mut Frame) {
+    let size = frame.size();
+    frame.fill_rectangle(Point::ORIGIN, size, Color { a: 0.55, ..style::PANEL_BG });
+    label(frame, crate::lang::t("EQ IS OFF"), Point::new(size.width / 2.0, size.height * 0.25), 20.0, style::MUTE_RED);
+}
+
+/// While dragging, 0 dB holds a band this many steps (0.5 dB) to each side.
+const EQ_HOLD: u8 = 2;
+
+/// A dragged gain, with a light hold at 0 dB like the faders have.
+pub fn held_gain(gain: u8) -> u8 {
+    if gain.abs_diff(EQ_FLAT) <= EQ_HOLD { EQ_FLAT } else { gain }
+}
 
 impl<F> EqGraph<F> {
     fn node_radius(&self, size: Size) -> f32 {
@@ -1046,7 +1067,12 @@ where
     type State = DragState;
 
     fn update(&self, state: &mut DragState, event: &Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Action<M>> {
+        if self.off {
+            state.held = None;
+            return None;
+        }
         let size = bounds.size();
+        let held_gain = |band: usize, v: u8| if self.low_cut && band == 0 { v } else { held_gain(v) };
         let publish = |band: usize, v: u8| {
             Some(if v != self.values[band] {
                 Action::publish((self.on_change)(band, v)).and_capture()
@@ -1057,17 +1083,22 @@ where
         match state.pointer(event, bounds, cursor) {
             Some(Pointer::Press(_, p)) => {
                 let band = self.band_at(size, p.x);
-                if state.click() && state.band == band {
+                if state.click() && state.band == band && !(self.low_cut && band == 0) {
                     state.held = None;
                     return publish(band, EQ_FLAT);
                 }
                 state.band = band;
                 let node_y = self.value_to_y(size, self.values[band] as f32);
-                state.grab_offset = if (p.y - node_y).abs() <= self.node_radius(size) { p.y - node_y } else { 0.0 };
-                publish(band, self.y_to_value(size, p.y - state.grab_offset))
+                if (p.y - node_y).abs() <= self.node_radius(size) {
+                    // Only held: a gain close to 0 dB does not change yet.
+                    state.grab_offset = p.y - node_y;
+                    return Some(Action::capture());
+                }
+                state.grab_offset = 0.0;
+                publish(band, held_gain(band, self.y_to_value(size, p.y)))
             }
             Some(Pointer::Move(p)) => {
-                publish(state.band, self.y_to_value(size, p.y - state.grab_offset))
+                publish(state.band, held_gain(state.band, self.y_to_value(size, p.y - state.grab_offset)))
             }
             Some(Pointer::Release) => Some(Action::capture()),
             None => match event {
@@ -1111,7 +1142,10 @@ where
             .values
             .iter()
             .enumerate()
-            .map(|(i, v)| Point::new(col_w * (i as f32 + 0.5), self.value_to_y(size, *v as f32)))
+            .map(|(i, v)| {
+                let v = if self.low_cut && i == 0 { EQ_FLAT } else { *v };
+                Point::new(col_w * (i as f32 + 0.5), self.value_to_y(size, v as f32))
+            })
             .collect();
         let curve = |b: &mut canvas::path::Builder| {
             b.line_to(Point::new(0.0, pts[0].y));
@@ -1150,7 +1184,13 @@ where
 
         // Nodes.
         let r = self.node_radius(size);
-        for p in &pts {
+        for (i, p) in pts.iter().enumerate() {
+            if self.low_cut && i == 0 {
+                let p = Point::new(p.x, self.value_to_y(size, self.values[0] as f32));
+                frame.fill(&Path::circle(p, r + 1.5), Color::from_rgb8(0x20, 0x20, 0x20));
+                frame.fill(&Path::circle(p, r), style::ACCENT_YELLOW);
+                continue;
+            }
             frame.fill(&Path::circle(*p, r + 1.5), Color::from_rgb8(0x20, 0x20, 0x20));
             frame.fill(&Path::circle(*p, r), Color::from_rgb8(0xFA, 0xFA, 0xFA));
             let upper = Path::new(|b| {
@@ -1160,12 +1200,17 @@ where
             frame.fill(&upper, Color::from_rgb8(0xE4, 0xE4, 0xE4));
             frame.fill_rectangle(Point::new(p.x - r, p.y - 0.75), Size::new(r * 2.0, 1.5), Color::from_rgb8(0x70, 0x70, 0x70));
         }
+        if self.off {
+            eq_off_cover(&mut frame);
+        }
 
         vec![frame.into_geometry()]
     }
 
     fn mouse_interaction(&self, state: &DragState, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
-        if state.held.is_some() {
+        if self.off {
+            mouse::Interaction::default()
+        } else if state.held.is_some() {
             mouse::Interaction::Grabbing
         } else if cursor.is_over(bounds) {
             mouse::Interaction::Pointer
@@ -1292,6 +1337,19 @@ mod tests {
         assert!(l.is_some() && r.is_none());
         let (l, _) = both(touch::Event::FingerMoved { id: one, position: Point::new(56.0, 200.0) });
         assert!(l.is_none());
+    }
+
+    #[test]
+    fn a_band_rests_at_0_db() {
+        assert_eq!([61, 62, 64, 66, 67].map(held_gain), [61, 64, 64, 64, 67]);
+        // A click on a point just beside 0 dB leaves it there.
+        let graph = EqGraph { values: vec![65], off: false, low_cut: false, on_change: |_, v| v };
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(100.0, 200.0));
+        let y = graph.value_to_y(bounds.size(), 65.0);
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let cursor = mouse::Cursor::Available(Point::new(50.0, y));
+        let action = canvas::Program::update(&graph, &mut DragState::default(), &press, bounds, cursor);
+        assert_eq!(action.unwrap().into_inner().0, None);
     }
 
     #[test]

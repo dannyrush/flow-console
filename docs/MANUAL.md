@@ -27,6 +27,8 @@ The Bluetooth button in the top bar shows the connection: blue is connected, yel
 
 The tabs at the top choose the layer that the channel faders control: **MAIN**, **MON1**, **MON2**, **FX1** or **FX2**. The fader of that bus is on the right, next to the **PHONES** fader.
 
+On the **MAIN** layer, the button with three faders next to the lock slides out the faders of **MON1**, **MON2**, **FX1** and **FX2**, so that every level is on one screen. It hides them again. While they are open, the meter of USB/BT shows only its left side, because the mixer has no room for more values. While the mixer links MON1 and MON2 as a stereo pair, their two faders move together.
+
 Click a header to open its page: the one above a channel for its settings (it shows the name you gave the channel, or else **MIC**, **COMBO** or **LINE**), the coloured one at the top right for the EQ and limiter of the output or for the effect.
 
 On a touch screen, faders and knobs follow your fingers, several at once. Tap twice to reset a control.
@@ -51,10 +53,11 @@ One big knob per channel for the chosen layer, meant for quick changes during a 
 GAIN, LOW CUT, COMP, LEVEL, BALANCE, MUTE, SOLO, the name of the channel and its 4-band EQ.
 
 * **LEVEL** controls the layer chosen in the MIXER, for example LEVEL MON1.
+* The name of the channel is shown large, with its number in the black box. Click the name or its pencil to change it. Without a name the number is large, and the name is typed in the black box.
 * **48 V** needs a double click, so that it is not switched by accident.
-* Drag a point in the EQ to change a band. A double click sets it back to 0 dB.
-* With **Full parametric EQ** on in PREFERENCES, frequency and Q can be changed too.
-* Click the number above a band to switch the band off, and again to bring it back. **EQ IS ON** does the same with the whole EQ, to compare. The mixer itself only knows 0 dB, so a snapshot saved while a band is off stores it at 0 dB.
+* Drag a point in the EQ to change a band. It rests briefly at 0 dB, like the faders. A double click sets it back to 0 dB.
+* **PARAMETRIC** turns the EQ into a curve with a numbered point for each band. Drag a point sideways to change its frequency and up or down to change its gain, with the mouse or a finger. The mouse wheel, or the two yellow handles beside the point, change its Q. Every band can go anywhere from 20 Hz to 20 kHz. The curve is calculated by the program and is a guide to what the mixer does. The first and the last band of a channel are shelves and have no Q.
+* Click the number above a band to switch the band off, and again to bring it back. **EQ IS ON** switches the whole EQ off, to compare; until it is on again, nothing in it can be moved. Bands that were off before stay off. The mixer itself only knows 0 dB, so a snapshot saved while a band is off stores it at 0 dB.
 * **Ø PHASE** turns the signal upside down.
 * **MY SETTINGS…** stores gain, low cut, compressor and EQ under a name and loads them onto any channel. Fader, pan, 48 V and the name of the channel stay as they are.
 * **RESET EQ** sets all bands back to where they start. It needs a second click.
@@ -62,9 +65,11 @@ GAIN, LOW CUT, COMP, LEVEL, BALANCE, MUTE, SOLO, the name of the channel and its
 
 ## 5. Bus and effect pages
 
-**MAIN**, **MON1** and **MON2**: level, limiter, MUTE, SOLO, a 9-band EQ and a **DELAY** of up to 100 ms for loudspeakers further away. MAIN also has balance. **Full parametric EQ** and **RESET EQ** work here too.
+**MAIN**, **MON1** and **MON2**: level, limiter, MUTE, SOLO, a 9-band EQ and a **DELAY** of up to 100 ms for loudspeakers further away. MAIN also has balance. **PARAMETRIC** and **RESET EQ** work here too, and **RESET DELAY** sets the delay back to 0 with a second click.
 
 **FX1** and **FX2**: 16 presets with two parameters. **FX MUTE** mutes both effects. **TAP** sets the tempo of FX 2 and only matters for its delay and echo presets (1–12). Tap at least twice.
+
+The button with the frequency under **band 1** turns that band into a **LOW CUT** from 20 to 600 Hz, and back into a normal band with the values it had. While it is a low cut, only its frequency can be set.
 
 ## 6. SETUP
 

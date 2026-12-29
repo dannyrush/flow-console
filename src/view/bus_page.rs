@@ -3,11 +3,12 @@
 
 use crate::lang::t;
 use super::channel_page::{
-    back_sidebar, band_label, band_values, compare_button, even_row, knob_cell, outline_button, outline_button_maybe,
-    reset_eq_button, short_hz, small_button, KNOB_MAX,
+    back_sidebar, band_captions, band_values, compare_button, dragged_curve, even_row, knob_cell, outline_button,
+    outline_button_maybe, parametric_button, reset_button, short_hz, small_button, BUTTON_HEIGHT, KNOB_MAX,
 };
 use super::controls::{eq_graph, Knob, KnobLook, KnobScale};
-use super::icons::{bracket, side_text, Bracket};
+use super::eq_curve::{Band, Shape};
+use super::icons::{bracket, icon, side_text, Bracket, Icon};
 use super::mixer_page::{fader_message, level_text};
 use super::top_bar::centered;
 use super::style::{self, BOLD};
@@ -18,12 +19,12 @@ use crate::model::{
     page::Page,
 };
 use crate::ble_sync::output_for_bus;
-use crate::extras::{can_edit, Confirm, Extra, MAX_DELAY};
+use crate::extras::{can_edit, Confirm, Extra, LOW_CUT_START, MAX_DELAY};
 use crate::service::ble_protocol as proto;
-use crate::view::widgets::{format_limiter, format_pan, format_percent};
+use crate::view::widgets::{format_limiter, format_pan, format_percent, hint};
 use iced::{
-    widget::{button, column, container, row, scrollable, slider, text, Space},
-    Center, Element, Fill, Length,
+    widget::{button, column, container, row, responsive, scrollable, slider, text, Space},
+    Center, Element, Fill, Length, Size,
 };
 
 /// Limiter range is -30..0 dB; 127 = 0 dB (limiter off).
@@ -153,12 +154,14 @@ fn title(bus: &Bus) -> String {
 
 /// Frequency and width of each band of an output, one row of knobs each.
 fn parametric_rows<'a>(controller: &FLOW8Controller, bus: u8, freqs: [u16; 9], qs: [u8; 9]) -> Element<'a, InterfaceMessage> {
-    let editable = can_edit(controller);
+    let editable = can_edit(controller) && !controller.extras.eq_bypassed(output_for_bus(bus));
+    let low_cut = controller.extras.low_cut(bus).is_some();
     let look = |foot: &str| KnobLook { track: style::MENU_ITEM, foot: foot.into(), ..KnobLook::default() };
     let cell = |knob: Element<'a, InterfaceMessage>| container(knob).center_x(Fill).into();
     let freq = (0..9usize).map(|band| {
-        let range = proto::GEQ_RANGES[band];
-        let start = proto::freq_to_position(range, proto::GEQ_FREQS[band]);
+        let cut = band == 0 && low_cut;
+        let range = if cut { proto::LOW_CUT_RANGE } else { proto::EQ_RANGE };
+        let start = proto::freq_to_position(range, if cut { LOW_CUT_START } else { proto::GEQ_FREQS[band] });
         let turned = move |v| InterfaceMessage::Extra(Extra::GeqFreq(bus, band, v));
         let knob = Knob::new(proto::freq_to_position(range, freqs[band]), 0..=127, start, short_hz(freqs[band]), turned);
         cell(knob.look(look("Hz")).enabled(editable).view(66.0))
@@ -166,8 +169,8 @@ fn parametric_rows<'a>(controller: &FLOW8Controller, bus: u8, freqs: [u16; 9], q
     let width = (0..9usize).map(|band| {
         let q = qs[band].clamp(1, 101);
         let turned = move |v| InterfaceMessage::Extra(Extra::GeqQ(bus, band, v));
-        let knob = Knob::new(q, 1..=101, proto::GEQ_Q, format!("{:.1}", proto::q_byte_to_value(q)), turned);
-        cell(knob.look(look("Q")).enabled(editable).view(66.0))
+        let knob = Knob::new(q, 1..=101, proto::GEQ_Q, if band == 0 && low_cut { "\u{2013}".into() } else { format!("{:.1}", proto::q_byte_to_value(q)) }, turned);
+        cell(knob.look(look("Q")).enabled(editable && !(band == 0 && low_cut)).view(66.0))
     });
     column![even_row(freq).height(66), even_row(width).height(66)].spacing(4).into()
 }
@@ -186,7 +189,7 @@ fn delay_row<'a>(controller: &FLOW8Controller, bus: &Bus) -> Element<'a, Interfa
     let editable = can_edit(controller);
     let nudge = |label, to: f32| {
         let allowed = editable && (0.0..=last).contains(&to);
-        small_button(label, allowed.then(|| set(to)), style::MENU_ITEM, style::WHITE, 26.0)
+        small_button(label, allowed.then(|| set(to)), style::MENU_ITEM, style::WHITE, BUTTON_HEIGHT)
     };
     let control: Element<_> = if editable {
         slider(0.0..=last, step.min(last), set).step(1.0f32).width(Fill).into()
@@ -195,13 +198,110 @@ fn delay_row<'a>(controller: &FLOW8Controller, bus: &Bus) -> Element<'a, Interfa
     };
     row![
         text(t("DELAY")).size(13).font(BOLD).color(style::WHITE),
-        nudge("\u{2212}", step - 1.0),
+        nudge("\u{2013}", step - 1.0),
         control,
         nudge("+", step + 1.0),
-        text(format!("{ms:.1} ms · {:.1} m", ms * METRES_PER_MS)).size(13).color(style::OFF_WHITE).width(Length::Fixed(110.0)),
+        column![
+            text(format!("{ms:.1} ms")).size(14).font(BOLD).color(style::WHITE),
+            text(format!("{:.1} m", ms * METRES_PER_MS)).size(12).color(style::SOFT_TEXT),
+        ]
+        .width(Length::Fixed(62.0)),
     ]
     .spacing(8)
     .align_y(Center)
+    .into()
+}
+
+/// The frequency under the first band; a click makes the band a low cut and
+/// a point again.
+fn first_band_mode<'a>(bus: u8, hz: u16, low_cut: bool, off: bool) -> Element<'a, InterfaceMessage> {
+    let (sign, background, ink) = if low_cut {
+        (Icon::LowCut, style::ACCENT_YELLOW, style::BLACK)
+    } else {
+        (Icon::Peak, style::MENU_ITEM, style::WHITE)
+    };
+    let face = row![icon(sign, 16.0, 16.0, ink), text(format!("{hz} Hz")).size(14).font(BOLD).wrapping(text::Wrapping::None)]
+        .spacing(5)
+        .align_y(Center);
+    let mode = button(face)
+        .on_press_maybe((!off).then_some(InterfaceMessage::Extra(Extra::LowCutMode(bus, !low_cut))))
+        .padding([2, 7])
+        .style(style::solid(background, ink));
+    let tip = if low_cut { t("Band 1 is a low cut. Click to make it a normal band") } else { t("Click to make band 1 a low cut, 20 to 600 Hz") };
+    container(hint(mode, tip)).center_x(Fill).into()
+}
+
+/// Below this height the knobs leave their room to the curve, which can do the same.
+const KNOBS_FROM: f32 = 400.0;
+
+fn eq_panel<'a>(controller: &'a FLOW8Controller, bus: &'a Bus, size: Size) -> Element<'a, InterfaceMessage> {
+    let (bus_idx, bus_id, output) = (bus.index, bus.id, output_for_bus(bus.index));
+    let eq = &bus.nine_band_eq;
+    let values = eq.gains().to_vec();
+    let known = controller.extras.geq.get(bus_idx as usize).copied().flatten();
+    let mut freqs = known.map_or(proto::GEQ_FREQS, |(freqs, _)| freqs);
+    let low_cut = controller.extras.low_cut(bus_idx);
+    freqs[0] = low_cut.unwrap_or(freqs[0]);
+    let parametric = known.filter(|_| controller.extras.prefs.full_parametric && can_edit(controller));
+    let shown = band_values(controller, output, &values, &eq.bands_synced);
+    let off = controller.extras.eq_bypassed(output);
+    let graph = match parametric {
+        Some((_, qs)) => {
+            let points = (0..9).map(|i| Band {
+                shape: if i == 0 && low_cut.is_some() { Shape::LowCut } else { Shape::Peak },
+                hz: freqs[i],
+                q: qs[i],
+                gain: values[i],
+                range: if i == 0 && low_cut.is_some() { proto::LOW_CUT_RANGE } else { proto::EQ_RANGE },
+                off: controller.extras.band_off(output, i as u8).is_some(),
+            });
+            dragged_curve(output, points.collect(), off)
+        }
+        None => {
+            let mut values = values;
+            if let Some(hz) = low_cut {
+                values[0] = proto::freq_to_position(proto::LOW_CUT_RANGE, hz);
+            }
+            eq_graph(values, off, low_cut.is_some(), move |band, v| {
+                if band == 0 && low_cut.is_some() {
+                    return InterfaceMessage::Extra(Extra::GeqFreq(bus_idx, 0, v));
+                }
+                InterfaceMessage::BusNineBandEq(bus_idx, bus_id, band as u8, v)
+            })
+        }
+    };
+    let mut captions = band_captions(&freqs, parametric.is_some());
+    let captions = if known.is_some() && can_edit(controller) {
+        captions.next();
+        even_row(std::iter::once(first_band_mode(bus_idx, freqs[0], low_cut.is_some(), off)).chain(captions))
+    } else {
+        even_row(captions)
+    }
+    .align_y(Center);
+    let button = |content| container(content).width(Length::Fixed(108.0));
+    let bands = column![shown, container(graph).width(Fill).height(Fill), captions]
+        .push(parametric.filter(|_| size.height >= KNOBS_FROM).map(|(_, q)| parametric_rows(controller, bus_idx, freqs, q)))
+        .push(
+            row![
+                container(delay_row(controller, bus)).width(Fill),
+                button(reset_button(controller, t("RESET DELAY"), Confirm::DelayReset(bus_idx), Extra::DelayReset(bus_idx), bus.delay > 0)),
+                container(Space::new()).width(2).height(BUTTON_HEIGHT).style(style::bg(style::MENU_ITEM)),
+                button(compare_button(controller, output)),
+                button(parametric_button(controller)),
+                button(reset_button(controller, t("RESET EQ"), Confirm::GeqReset(bus_idx), Extra::GeqReset(bus_idx), true)),
+            ]
+            .spacing(8)
+            .align_y(Center),
+        )
+        .spacing(6)
+        .width(Fill);
+    row![
+        bracket(Bracket::Left(t("9 BAND EQ")), Length::Fixed(22.0), Fill),
+        bands,
+        bracket(Bracket::Right, Length::Fixed(12.0), Fill)
+    ]
+    .spacing(10)
+    .height(Fill)
     .into()
 }
 
@@ -249,39 +349,9 @@ fn output_panel<'a>(controller: &'a FLOW8Controller, bus: &'a Bus) -> Element<'a
     }
     top = top.push(bracket(Bracket::Right, Length::Fixed(12.0), Fill));
 
-    // ── 9-band EQ ──
-    let eq = &bus.nine_band_eq;
-    let values = eq.gains().to_vec();
-    let known = controller.extras.geq.get(bus_idx as usize).copied().flatten();
-    let freqs = known.map_or(proto::GEQ_FREQS, |(freqs, _)| freqs);
+    // The lower part depends on the room there is.
     let content: Element<_> = if bus.has_nine_band_eq() {
-        let bands = column![
-            band_values(controller, output_for_bus(bus_idx), &values, &eq.bands_synced),
-            container(eq_graph(values, move |band, v| InterfaceMessage::BusNineBandEq(bus_idx, bus_id, band as u8, v)))
-                .width(Fill)
-                .height(Fill),
-            even_row(freqs.iter().map(|hz| band_label(format!("{hz} Hz")))),
-        ]
-        .push(known.filter(|_| controller.extras.prefs.full_parametric).map(|(f, q)| parametric_rows(controller, bus_idx, f, q)))
-        .push(
-            row![
-                container(delay_row(controller, bus)).width(Fill),
-                compare_button(controller, output_for_bus(bus_idx)),
-                reset_eq_button(controller, Confirm::GeqReset(bus_idx), Extra::GeqReset(bus_idx)),
-            ]
-            .spacing(8)
-            .align_y(Center),
-        )
-        .spacing(6)
-        .width(Fill);
-        row![
-            bracket(Bracket::Left(t("9 BAND EQ")), Length::Fixed(22.0), Fill),
-            bands,
-            bracket(Bracket::Right, Length::Fixed(12.0), Fill)
-        ]
-        .spacing(10)
-        .height(Fill)
-        .into()
+        responsive(move |size| eq_panel(controller, bus, size)).into()
     } else {
         Space::new().into()
     };

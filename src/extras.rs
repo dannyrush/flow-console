@@ -37,6 +37,7 @@ pub enum Pref {
     Decibel,
     FinerSliders,
     ShowMute,
+    AllOutputs,
     Parametric,
     CircularKnobs,
     AlwaysOn,
@@ -56,6 +57,7 @@ pub enum Confirm {
     OutputLevel(u8),
     PeqReset(u8),
     GeqReset(u8),
+    DelayReset(u8),
     PresetReplace(String),
     PresetLoad(u8, String),
     PresetDelete(String),
@@ -74,6 +76,7 @@ pub enum Extra {
     OutputSolo(u8),
     /// In samples.
     Delay(u8, u32),
+    DelayReset(u8),
     PhonesMute,
     /// Takes an input out of one effect and back in: input, output id.
     SendMute(u8, u8),
@@ -82,6 +85,8 @@ pub enum Extra {
     EqBand(u8, u8),
     /// All bands at once, to compare.
     EqAll(u8),
+    /// The first band of an output becomes a low cut or a point again.
+    LowCutMode(u8, bool),
     PresetsOpen(bool),
     PresetPick(String),
     PresetName(String),
@@ -100,11 +105,17 @@ pub enum Extra {
     PresetApply(usize),
     NameEdit(u8, String),
     NameSave(u8),
+    /// The pencil beside the name, and leaving the name as it was.
+    NameOpen(u8),
+    NameCancel,
     PeqFreq(u8, usize, u8),
     PeqQ(u8, usize, u8),
     /// Frequency and width of a band of MAIN, MON1 or MON2.
     GeqFreq(u8, usize, u8),
     GeqQ(u8, usize, u8),
+    /// A band as it was dragged: channel or output (Bluetooth ID), band,
+    /// frequency, width and gain.
+    EqPoint(u8, u8, u16, u8, u8),
     /// All bands of a channel or an output back to where they start.
     PeqReset(u8),
     GeqReset(u8),
@@ -346,8 +357,9 @@ impl Extras {
         self.prefs.eq_off.iter().find(|(i, b, _)| (*i, *b) == (id, band)).map(|(.., gain)| *gain)
     }
 
-    pub fn any_band_off(&self, id: u8) -> bool {
-        self.prefs.eq_off.iter().any(|(i, ..)| *i == id)
+    /// The whole EQ is off, and nothing in it moves until it is on again.
+    pub fn eq_bypassed(&self, id: u8) -> bool {
+        self.prefs.eq_bypass.iter().any(|(i, _)| *i == id)
     }
 
     /// The level a muted effect send goes back to. The mixer has no such MUTE,
@@ -371,18 +383,52 @@ impl Extras {
             self.prefs.sends_off.clear();
             self.prefs.save();
         }
-        let before = self.prefs.eq_off.len();
+        let count = |p: &Prefs| p.eq_off.len() + p.eq_bypass.len() + p.low_cut_off.len();
+        let before = count(&self.prefs);
         self.prefs.eq_off.retain(|(i, ..)| id.is_some_and(|id| id != *i));
-        if self.prefs.eq_off.len() != before {
+        self.prefs.eq_bypass.retain(|(i, _)| id.is_some_and(|id| id != *i));
+        self.prefs.low_cut_off.retain(|(i, _)| id.is_some_and(|id| id != *i));
+        if count(&self.prefs) != before {
             self.prefs.save();
         }
     }
 
     /// A gain other than 0 dB means that the band is in use again.
     pub fn band_gain_changed(&mut self, id: u8, band: u8, gain: u8) {
-        if gain != EQ_FLAT && self.band_off(id, band).is_some() {
+        if gain != EQ_FLAT && (self.eq_bypassed(id) || self.band_off(id, band).is_some()) {
             self.prefs.eq_off.retain(|(i, b, _)| (*i, *b) != (id, band));
+            // Changed in the mixer: the other bands can still be brought back.
+            self.prefs.eq_bypass.retain(|(i, _)| *i != id);
             self.prefs.save();
+        }
+    }
+
+    /// Frequency of the low cut of an output, also while it is switched off.
+    pub fn low_cut(&self, bus: u8) -> Option<u16> {
+        let id = output_for_bus(bus);
+        let off = self.prefs.low_cut_off.iter().find(|(i, _)| *i == id).map(|(_, hz)| *hz);
+        let on = || self.geq.get(bus as usize).copied().flatten().filter(|(_, qs)| qs[0] == proto::LOW_CUT_Q).map(|(freqs, _)| freqs[0]);
+        off.or_else(on)
+    }
+
+    /// The mixer has a low cut that was off here: a snapshot, or another app.
+    pub fn low_cut_reported(&mut self, bus: u8) {
+        let id = output_for_bus(bus);
+        let on = self.geq.get(bus as usize).copied().flatten().is_some_and(|(_, qs)| qs[0] == proto::LOW_CUT_Q);
+        if on && self.prefs.low_cut_off.iter().any(|(i, _)| *i == id) {
+            self.prefs.low_cut_off.retain(|(i, _)| *i != id);
+            self.prefs.eq_off.retain(|(i, band, _)| (*i, *band) != (id, 0));
+            self.prefs.eq_bypass.retain(|(i, _)| *i != id);
+            self.prefs.save();
+        }
+    }
+
+    /// The other monitor while the mixer links MON1 and MON2 (Bluetooth IDs).
+    pub fn linked_monitor(&self, id: u8) -> Option<u8> {
+        match id {
+            proto::OUT_MON1 if self.global.mon_stereo_link => Some(proto::OUT_MON2),
+            proto::OUT_MON2 if self.global.mon_stereo_link => Some(proto::OUT_MON1),
+            _ => None,
         }
     }
 
@@ -503,6 +549,11 @@ pub fn update(c: &mut FLOW8Controller, message: Extra) {
                 }
             }
         }
+        Extra::DelayReset(idx) => {
+            if can_edit(c) && c.extras.confirm(Confirm::DelayReset(idx)) {
+                update(c, Extra::Delay(idx, 0));
+            }
+        }
         Extra::PhonesMute => {
             let (now, before) = (c.extras.phones.unwrap_or(0), c.extras.phones_before);
             match before {
@@ -543,14 +594,25 @@ pub fn update(c: &mut FLOW8Controller, message: Extra) {
         }
         Extra::EqBand(id, band) => set_band(c, id, band, c.extras.band_off(id, band).is_some()),
         Extra::EqAll(id) => {
-            let back = c.extras.any_band_off(id);
+            let bypass = &mut c.extras.prefs.eq_bypass;
+            let back = bypass.iter().position(|(i, _)| *i == id).map(|at| bypass.swap_remove(at).1);
+            let mut before = 0;
             for (band, gain) in eq_gains(c, id).into_iter().enumerate() {
                 let off = c.extras.band_off(id, band as u8).is_some();
-                if off == back && (off || gain != EQ_FLAT) {
-                    set_band(c, id, band as u8, back);
+                match back {
+                    Some(stays) if off && stays >> band & 1 == 0 => set_band(c, id, band as u8, true),
+                    Some(_) => {}
+                    None if off => before |= 1 << band,
+                    None if gain != EQ_FLAT || (band == 0 && has_low_cut(c, id)) => set_band(c, id, band as u8, false),
+                    None => {}
                 }
             }
+            if back.is_none() {
+                c.extras.prefs.eq_bypass.push((id, before));
+            }
+            c.extras.prefs.save();
         }
+        Extra::LowCutMode(bus, on) => low_cut_mode(c, bus, on),
         Extra::PresetsOpen(on) => {
             c.extras.presets_open = on;
             c.extras.preset_notice = None;
@@ -604,6 +666,8 @@ pub fn update(c: &mut FLOW8Controller, message: Extra) {
         Extra::PresetApply(input) => apply_preset(c, input),
 
         Extra::NameEdit(ch, text) => c.extras.name_edit = Some((ch, typed_name(text))),
+        Extra::NameOpen(ch) => c.extras.name_edit = Some((ch, c.channels[ch as usize].name.trim().to_string())),
+        Extra::NameCancel => c.extras.name_edit = None,
         Extra::NameSave(ch) => {
             if let Some((_, text)) = c.extras.name_edit.take_if(|(edited, _)| *edited == ch) {
                 rename_channel(c, ch, clean_name(&text));
@@ -611,7 +675,7 @@ pub fn update(c: &mut FLOW8Controller, message: Extra) {
         }
         Extra::PeqFreq(ch, band, position) => {
             let hz = &mut c.channels[ch as usize].four_band_eq.freqs[band];
-            *hz = proto::freq_turned(proto::PEQ_RANGES[band], *hz, position);
+            *hz = proto::freq_turned(proto::EQ_RANGE, *hz, position);
             send_peq(c, ch, band);
         }
         Extra::PeqQ(ch, band, q) => {
@@ -619,8 +683,10 @@ pub fn update(c: &mut FLOW8Controller, message: Extra) {
             send_peq(c, ch, band);
         }
         Extra::GeqFreq(bus, band, position) => {
-            if let Some((freqs, _)) = &mut c.extras.geq[bus as usize] {
-                freqs[band] = proto::freq_turned(proto::GEQ_RANGES[band], freqs[band], position);
+            if let (0, Some(hz)) = (band, c.extras.low_cut(bus)) {
+                move_low_cut(c, bus, proto::freq_turned(proto::LOW_CUT_RANGE, hz, position));
+            } else if let Some((freqs, _)) = &mut c.extras.geq[bus as usize] {
+                freqs[band] = proto::freq_turned(proto::EQ_RANGE, freqs[band], position);
                 send_geq(c, bus, band);
             }
         }
@@ -628,6 +694,30 @@ pub fn update(c: &mut FLOW8Controller, message: Extra) {
             if let Some((_, qs)) = &mut c.extras.geq[bus as usize] {
                 qs[band] = q;
                 send_geq(c, bus, band);
+            }
+        }
+        Extra::EqPoint(id, band, hz, q, gain) => {
+            if !can_edit(c) {
+                return;
+            }
+            let i = band as usize;
+            let within = |(low, high): (u16, u16)| hz.clamp(low, high);
+            let bus = bus_for_output(id).map(|(idx, _)| idx);
+            if let Some(idx) = bus.filter(|idx| i == 0 && c.extras.low_cut(*idx).is_some()) {
+                return move_low_cut(c, idx, hz);
+            }
+            if let Some(idx) = bus {
+                let Some((freqs, qs)) = &mut c.extras.geq[idx as usize] else { return };
+                (freqs[i], qs[i]) = (within(proto::EQ_RANGE), q);
+            } else {
+                let eq = &mut c.channels[id as usize].four_band_eq;
+                (eq.freqs[i], eq.qs[i]) = (within(proto::EQ_RANGE), q);
+            }
+            // One command carries all three.
+            crate::update_interface(c, eq_message(id, band, gain));
+            match bus {
+                Some(idx) => send_geq(c, idx, i),
+                None => send_peq(c, id, i),
             }
         }
         Extra::PeqReset(ch) => {
@@ -772,6 +862,9 @@ fn mute_output(c: &mut FLOW8Controller, idx: u8, on: bool) {
     if can_edit(c) && deliver(c, proto::channel_mute(id, on)) {
         output_muted(c, id, on);
         c.extras.read_again(id, CHECK_DELAY);
+        if let Some(other) = c.extras.linked_monitor(id) {
+            c.extras.read_again(other, CHECK_DELAY);
+        }
     }
 }
 
@@ -819,8 +912,29 @@ pub fn eq_change(message: &InterfaceMessage) -> Option<(u8, u8, u8)> {
     })
 }
 
+/// Whether the message changes an EQ that is switched off as a whole.
+pub fn eq_locked(c: &FLOW8Controller, message: &InterfaceMessage) -> bool {
+    let id = match *message {
+        InterfaceMessage::Extra(
+            Extra::EqPoint(id, ..) | Extra::EqBand(id, _) | Extra::PeqFreq(id, ..) | Extra::PeqQ(id, ..),
+        ) => id,
+        // A low cut has no width and no gain.
+        InterfaceMessage::Extra(Extra::GeqQ(bus, 0, _)) if c.extras.low_cut(bus).is_some() => return true,
+        InterfaceMessage::BusNineBandEq(bus, _, 0, _) if c.extras.low_cut(bus).is_some() => return true,
+        InterfaceMessage::Extra(Extra::GeqFreq(bus, ..) | Extra::GeqQ(bus, ..) | Extra::LowCutMode(bus, _)) => output_for_bus(bus),
+        _ => match eq_change(message) {
+            Some((id, ..)) => id,
+            None => return false,
+        },
+    };
+    c.extras.eq_bypassed(id)
+}
+
 /// The mixer knows no switch for a band: off is 0 dB, and the gain is kept.
 fn set_band(c: &mut FLOW8Controller, id: u8, band: u8, on: bool) {
+    if band == 0 && has_low_cut(c, id) {
+        return switch_low_cut(c, id, on);
+    }
     let kept = c.extras.band_off(id, band);
     c.extras.prefs.eq_off.retain(|(i, b, _)| (*i, *b) != (id, band));
     let gain = if on {
@@ -832,6 +946,70 @@ fn set_band(c: &mut FLOW8Controller, id: u8, band: u8, on: bool) {
     };
     c.extras.prefs.save();
     crate::change(c, eq_message(id, band, gain));
+}
+
+// ── Low cut on the outputs ────────────────────────────────────────────
+
+/// Quiet enough to start with.
+pub const LOW_CUT_START: u16 = 40;
+
+fn has_low_cut(c: &FLOW8Controller, id: u8) -> bool {
+    bus_for_output(id).is_some_and(|(idx, _)| c.extras.low_cut(idx).is_some())
+}
+
+/// Sets the first band of an output with everything that belongs to it.
+fn first_band(c: &mut FLOW8Controller, bus: u8, hz: u16, q: u8, gain: u8) {
+    let Some((freqs, qs)) = &mut c.extras.geq[bus as usize] else { return };
+    (freqs[0], qs[0]) = (hz, q);
+    crate::update_interface(c, eq_message(output_for_bus(bus), 0, gain));
+    send_geq(c, bus, 0);
+}
+
+fn low_cut_mode(c: &mut FLOW8Controller, bus: u8, on: bool) {
+    let id = output_for_bus(bus);
+    let Some((freqs, qs)) = c.extras.geq[bus as usize].filter(|_| can_edit(c)) else { return };
+    if on == c.extras.low_cut(bus).is_some() {
+        return;
+    }
+    let kept = c.extras.band_off(id, 0);
+    let prefs = &mut c.extras.prefs;
+    prefs.eq_off.retain(|(i, band, _)| (*i, *band) != (id, 0));
+    prefs.low_cut_off.retain(|(i, _)| *i != id);
+    let before = prefs.first_band.iter().position(|(i, ..)| *i == id).map(|at| prefs.first_band.swap_remove(at));
+    if on {
+        let gain = kept.unwrap_or(c.buses[bus as usize].nine_band_eq.gains()[0]);
+        prefs.first_band.push((id, freqs[0], qs[0], gain));
+        first_band(c, bus, LOW_CUT_START, proto::LOW_CUT_Q, EQ_FLAT);
+    } else {
+        let (_, hz, q, gain) = before.unwrap_or((id, proto::GEQ_FREQS[0], proto::GEQ_Q, EQ_FLAT));
+        first_band(c, bus, hz, q, gain);
+    }
+    c.extras.prefs.save();
+}
+
+/// Off is a flat band; the frequency of the low cut is kept.
+fn switch_low_cut(c: &mut FLOW8Controller, id: u8, on: bool) {
+    let Some((bus, _)) = bus_for_output(id).filter(|_| can_edit(c)) else { return };
+    let Some(hz) = c.extras.low_cut(bus) else { return };
+    let prefs = &mut c.extras.prefs;
+    prefs.eq_off.retain(|(i, band, _)| (*i, *band) != (id, 0));
+    prefs.low_cut_off.retain(|(i, _)| *i != id);
+    if !on {
+        prefs.eq_off.push((id, 0, EQ_FLAT));
+        prefs.low_cut_off.push((id, hz));
+    }
+    prefs.save();
+    first_band(c, bus, hz, if on { proto::LOW_CUT_Q } else { proto::GEQ_Q }, EQ_FLAT);
+}
+
+fn move_low_cut(c: &mut FLOW8Controller, bus: u8, hz: u16) {
+    let hz = hz.clamp(proto::LOW_CUT_RANGE.0, proto::LOW_CUT_RANGE.1);
+    let id = output_for_bus(bus);
+    if let Some(off) = c.extras.prefs.low_cut_off.iter_mut().find(|(i, _)| *i == id) {
+        off.1 = hz;
+    } else if can_edit(c) {
+        first_band(c, bus, hz, proto::LOW_CUT_Q, EQ_FLAT);
+    }
 }
 
 // ── Stereo pairs ──────────────────────────────────────────────────────
@@ -852,9 +1030,14 @@ fn follow(old: u8, new: u8, partner: u8) -> u8 {
 pub fn for_partner(c: &FLOW8Controller, message: &InterfaceMessage) -> Option<InterfaceMessage> {
     use InterfaceMessage as M;
     let channel = match *message {
+        // The mixer gives both monitors the same level.
+        M::Fader { source, output, level } if source == output => {
+            return c.extras.linked_monitor(source).map(|id| M::Fader { source: id, output: id, level });
+        }
         M::Fader { source, output, .. } if source != output => source,
         M::Mute(ch, _) | M::Solo(ch, _) | M::Gain(ch, _) | M::LowCut(ch, _) | M::Compressor(ch, _) => ch,
         M::EqLow(ch, _) | M::EqLowMid(ch, _) | M::EqHiMid(ch, _) | M::EqHi(ch, _) => ch,
+        M::Extra(Extra::EqPoint(ch, ..)) => ch,
         M::Extra(Extra::PeqFreq(ch, ..) | Extra::PeqQ(ch, ..) | Extra::EqBand(ch, _) | Extra::EqAll(ch) | Extra::SendMute(ch, _)) => ch,
         _ => return None,
     };
@@ -874,6 +1057,11 @@ pub fn for_partner(c: &FLOW8Controller, message: &InterfaceMessage) -> Option<In
         M::Compressor(_, v) => M::Compressor(other, moved(sa.compressor, v, sb.compressor, 100)),
         M::Extra(Extra::PeqFreq(_, band, v)) => M::Extra(Extra::PeqFreq(other, band, v)),
         M::Extra(Extra::PeqQ(_, band, v)) => M::Extra(Extra::PeqQ(other, band, v)),
+        M::Extra(Extra::EqPoint(_, band, hz, q, gain)) => {
+            let i = band as usize;
+            let gain = moved(a.four_band_eq.gains()[i], gain, b.four_band_eq.gains()[i], 127);
+            M::Extra(Extra::EqPoint(other, band, hz, q, gain))
+        }
         M::Extra(Extra::EqBand(_, band)) => {
             let off = |ch| c.extras.band_off(ch, band).is_some();
             (off(channel) == off(other)).then_some(M::Extra(Extra::EqBand(other, band)))?
@@ -883,7 +1071,7 @@ pub fn for_partner(c: &FLOW8Controller, message: &InterfaceMessage) -> Option<In
             (off(channel) == off(other)).then_some(M::Extra(Extra::SendMute(other, output)))?
         }
         M::Extra(Extra::EqAll(_)) => {
-            (c.extras.any_band_off(channel) == c.extras.any_band_off(other)).then_some(M::Extra(Extra::EqAll(other)))?
+            (c.extras.eq_bypassed(channel) == c.extras.eq_bypassed(other)).then_some(M::Extra(Extra::EqAll(other)))?
         }
         _ => {
             let (_, band, v) = eq_change(message)?;
@@ -973,6 +1161,7 @@ fn toggle(c: &mut FLOW8Controller, which: Pref) {
         Pref::Decibel => &mut p.show_decibel,
         Pref::FinerSliders => &mut p.finer_sliders,
         Pref::ShowMute => &mut p.show_mute,
+        Pref::AllOutputs => &mut p.all_outputs,
         Pref::Parametric => &mut p.full_parametric,
         Pref::CircularKnobs => &mut p.circular_knobs,
         Pref::AlwaysOn => &mut p.always_on,
@@ -1299,8 +1488,110 @@ mod tests {
         assert_eq!(c.channels[3].name, "C-MIC");
     }
 
+    #[test]
+    fn a_dragged_band_reaches_the_pair_and_stays_in_its_range() {
+        let mut c = demo();
+        update(&mut c, Extra::Pair(0, true));
+        let point = |id, band, hz, q, gain| InterfaceMessage::Extra(Extra::EqPoint(id, band, hz, q, gain));
+        crate::update(&mut c, point(0, 1, 700, 20, 90));
+        for ch in 0..2 {
+            let eq = &c.channels[ch].four_band_eq;
+            assert_eq!((eq.freqs[1], eq.qs[1], eq.low_mid), (700, 20, 90));
+        }
+        assert_eq!(c.channels[2].four_band_eq.low_mid, 64);
+        // Moved sideways a band that is off stays off, up or down it is on again.
+        update(&mut c, Extra::EqBand(2, 1));
+        crate::update(&mut c, point(2, 1, 30_000, 6, 64));
+        assert_eq!(c.channels[2].four_band_eq.freqs[1], 20_000);
+        assert!(c.extras.band_off(2, 1).is_some());
+        crate::update(&mut c, point(2, 1, 900, 6, 70));
+        assert!(c.extras.band_off(2, 1).is_none());
+
+        // Outputs only once their frequencies are known.
+        crate::update(&mut c, point(proto::OUT_MAIN, 4, 900, 12, 50));
+        assert_eq!(c.buses[0].nine_band_eq.gains()[4], 64);
+        c.extras.geq[0] = Some((proto::GEQ_FREQS, [proto::GEQ_Q; 9]));
+        crate::update(&mut c, point(proto::OUT_MAIN, 4, 900, 12, 50));
+        let (freqs, qs) = c.extras.geq[0].unwrap();
+        assert_eq!((freqs[4], qs[4], c.buses[0].nine_band_eq.gains()[4]), (900, 12, 50));
+    }
+
+    #[test]
+    fn the_first_band_of_an_output_can_be_a_low_cut() {
+        let mut c = demo();
+        let main = proto::OUT_MAIN;
+        c.extras.geq[0] = Some((proto::GEQ_FREQS, [proto::GEQ_Q; 9]));
+        let first = |c: &FLOW8Controller| {
+            let (freqs, qs) = c.extras.geq[0].unwrap();
+            (freqs[0], qs[0], c.buses[0].nine_band_eq.gains()[0])
+        };
+        let send = |c: &mut FLOW8Controller, m| crate::update(c, InterfaceMessage::Extra(m));
+        send(&mut c, Extra::EqPoint(main, 0, 80, 12, 90));
+        send(&mut c, Extra::LowCutMode(0, true));
+        assert_eq!((first(&c), c.extras.low_cut(0)), ((LOW_CUT_START, 0, 64), Some(LOW_CUT_START)));
+        // Only its frequency moves, up to 600 Hz.
+        send(&mut c, Extra::EqPoint(main, 0, 9000, 30, 110));
+        assert_eq!(first(&c), (600, 0, 64));
+        send(&mut c, Extra::GeqQ(0, 0, 30));
+        crate::update(&mut c, InterfaceMessage::BusNineBandEq(0, 7, 0, 100));
+        assert_eq!(first(&c), (600, 0, 64));
+        send(&mut c, Extra::EqPoint(main, 0, 100, 0, 64));
+        // Off alone, and with the whole EQ, it does nothing and comes back.
+        for message in [Extra::EqBand(main, 0), Extra::EqAll(main)] {
+            send(&mut c, message.clone());
+            assert_eq!((first(&c), c.extras.low_cut(0)), ((100, proto::GEQ_Q, 64), Some(100)));
+            assert!(c.extras.band_off(main, 0).is_some());
+            send(&mut c, message);
+            assert_eq!((first(&c), c.extras.band_off(main, 0)), ((100, 0, 64), None));
+        }
+        // With the EQ off the mode stays; the point comes back as it was.
+        send(&mut c, Extra::EqAll(main));
+        send(&mut c, Extra::LowCutMode(0, false));
+        assert!(c.extras.low_cut(0).is_some());
+        send(&mut c, Extra::EqAll(main));
+        send(&mut c, Extra::LowCutMode(0, false));
+        assert_eq!((first(&c), c.extras.low_cut(0)), ((80, 12, 90), None));
+        // Switched on in the mixer while it is off here.
+        send(&mut c, Extra::LowCutMode(0, true));
+        send(&mut c, Extra::EqBand(main, 0));
+        c.extras.geq[0].as_mut().unwrap().1[0] = 0;
+        c.extras.low_cut_reported(0);
+        assert_eq!((c.extras.low_cut(0), c.extras.band_off(main, 0)), (Some(LOW_CUT_START), None));
+        // RESET EQ makes it a point again.
+        send(&mut c, Extra::GeqReset(0));
+        send(&mut c, Extra::GeqReset(0));
+        assert_eq!((first(&c), c.extras.low_cut(0)), ((63, proto::GEQ_Q, 64), None));
+    }
+
+    #[test]
+    fn the_delay_is_only_reset_by_a_second_click() {
+        let mut c = demo();
+        update(&mut c, Extra::Delay(1, 960));
+        update(&mut c, Extra::DelayReset(1));
+        assert_eq!(c.buses[1].delay, 960);
+        update(&mut c, Extra::DelayReset(1));
+        assert_eq!(c.buses[1].delay, 0);
+    }
+
     fn fader(source: u8, level: u8) -> InterfaceMessage {
         InterfaceMessage::Fader { source, output: proto::OUT_MAIN, level }
+    }
+
+    #[test]
+    fn linked_monitors_share_their_level() {
+        let mut c = demo();
+        let (one, two) = (proto::OUT_MON1, proto::OUT_MON2);
+        let master = |id, level| InterfaceMessage::Fader { source: id, output: id, level };
+        c.extras.global.mon_stereo_link = false;
+        crate::update(&mut c, master(one, 150));
+        crate::update(&mut c, master(two, 100));
+        assert_eq!((c.level(one, one), c.level(two, two)), (150, 100));
+        c.extras.global.mon_stereo_link = true;
+        crate::update(&mut c, master(two, 120));
+        assert_eq!((c.level(one, one), c.level(two, two)), (120, 120));
+        let main = c.level(proto::OUT_MAIN, proto::OUT_MAIN);
+        crate::update(&mut c, master(one, 170));
+        assert_eq!((c.level(two, two), c.level(proto::OUT_MAIN, proto::OUT_MAIN)), (170, main));
     }
 
     #[test]
@@ -1345,12 +1636,34 @@ mod tests {
         crate::update(&mut c, InterfaceMessage::EqHiMid(2, 30));
         update(&mut c, Extra::EqBand(2, 0));
         assert_eq!((gains(&c), c.extras.band_off(2, 0)), ([64, 64, 30, 64], Some(90)));
-        // All of them back, off and back again.
-        for expected in [[90, 64, 30, 64], [64; 4], [90, 64, 30, 64]] {
+        // All of them off and on; the one that was off before stays off.
+        for expected in [[64; 4], [64, 64, 30, 64], [64; 4]] {
             update(&mut c, Extra::EqAll(2));
             assert_eq!(gains(&c), expected);
         }
-        assert!(!c.extras.any_band_off(2));
+        // Meanwhile nothing in this EQ moves, but in others it does.
+        let freqs = c.channels[2].four_band_eq.freqs;
+        for message in [
+            InterfaceMessage::EqLowMid(2, 100),
+            InterfaceMessage::Extra(Extra::EqPoint(2, 1, 700, 9, 100)),
+            InterfaceMessage::Extra(Extra::EqBand(2, 0)),
+            InterfaceMessage::Extra(Extra::PeqFreq(2, 1, 9)),
+        ] {
+            crate::update(&mut c, message);
+        }
+        assert_eq!((gains(&c), c.channels[2].four_band_eq.freqs), ([64; 4], freqs));
+        crate::update(&mut c, InterfaceMessage::EqLowMid(3, 100));
+        assert_eq!(c.channels[3].four_band_eq.gains()[1], 100);
+        update(&mut c, Extra::EqAll(2));
+        assert_eq!((gains(&c), c.extras.eq_bypassed(2)), ([64, 64, 30, 64], false));
+        update(&mut c, Extra::EqBand(2, 0));
+        assert_eq!(gains(&c), [90, 64, 30, 64]);
+        // A change made in the mixer ends it, and the rest can come back.
+        update(&mut c, Extra::EqAll(2));
+        crate::update_interface(&mut c, InterfaceMessage::EqHi(2, 80));
+        assert!(!c.extras.eq_bypassed(2));
+        assert_eq!((gains(&c), c.extras.band_off(2, 0)), ([64, 64, 64, 80], Some(90)));
+        update(&mut c, Extra::EqBand(2, 0));
         // A band that is moved while it is off is on again.
         update(&mut c, Extra::EqBand(2, 0));
         crate::update(&mut c, InterfaceMessage::EqLow(2, 70));

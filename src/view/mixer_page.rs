@@ -18,11 +18,38 @@ use crate::model::{
 };
 use crate::view::widgets::{format_pan, hint};
 use iced::{
-    widget::{button, column, container, row, text, tooltip, tooltip::Position, Column, Space},
+    widget::{button, column, container, responsive, row, text, tooltip, tooltip::Position, Column, Space},
     Center, Color, Element, Fill, Length,
 };
 
 pub fn view_mixer(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
+    responsive(move |area| {
+        let outputs = Outputs::new(controller, area.width);
+        mixer(controller, outputs)
+    })
+    .into()
+}
+
+/// The faders of MON1, MON2, FX1 and FX2 that slide out between MAIN and PHONES.
+pub struct Outputs {
+    pub open: bool,
+    /// Width of each of them, and of the master next to them.
+    pub strip: f32,
+    pub master: f32,
+}
+
+impl Outputs {
+    /// For a window of this width; the top bar asks too, so that the headers line up.
+    pub fn new(controller: &FLOW8Controller, width: f32) -> Self {
+        let open = controller.outputs_open();
+        let master = if open && width < 1150.0 { 116.0 } else { MASTER_WIDTH };
+        // As wide as the seven channels, but not wider than MAIN.
+        let strip = if open { ((width - master - PHONES_WIDTH) / 11.0).min(MASTER_WIDTH).floor() } else { 0.0 };
+        Self { open, strip, master }
+    }
+}
+
+fn mixer(controller: &FLOW8Controller, outputs: Outputs) -> Element<'_, InterfaceMessage> {
     let strips: Vec<Element<_>> = controller
         .channels
         .iter()
@@ -32,9 +59,10 @@ pub fn view_mixer(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage>
 
     row![
         iced::widget::Row::with_children(strips).width(Fill).height(Fill),
-        master_column(controller),
-        phones_column(controller),
+        master_column(controller, outputs.master),
     ]
+    .extend(MixTarget::BESIDE_MAIN.into_iter().filter(|_| outputs.open).map(|t| output_strip(controller, t, outputs.strip)))
+    .push(phones_column(controller))
     .width(Fill)
     .height(Fill)
     .into()
@@ -237,6 +265,7 @@ fn channel_strip<'a>(
         style::STRIP_DARK
     };
     let text_color = if usb { style::WHITE } else { style::STRIP_TEXT };
+    let shade = if usb { BUTTON_ON_BLUE } else { BUTTON_OFF };
 
     // The number is in the corner above the scale, where the fader is empty.
     let number = if usb { String::new() } else { number_label(channel) };
@@ -264,12 +293,12 @@ fn channel_strip<'a>(
                 // Only this effect of the channel, not the channel itself.
                 let off = level == 0 && controller.extras.send_off(ch, output).is_some();
                 let message = (level > 0 || off).then_some(InterfaceMessage::Extra(Extra::SendMute(ch, output)));
-                return hint(mute_solo([Some(("MUTE FX", off, message)), None]), t("Mutes this effect on the channel, not the channel itself"));
+                return hint(mute_solo([Some(("MUTE FX", off, message)), None], shade), t("Mutes this effect on the channel, not the channel itself"));
             }
             mute_solo([
                 Some(("MUTE", channel.is_muted, Some(InterfaceMessage::Mute(ch, channel.is_muted)))),
                 Some(("SOLO", channel.is_soloed, Some(InterfaceMessage::Solo(ch, channel.is_soloed)))),
-            ])
+            ], shade)
         }))
         .align_x(Center)
         .spacing(6)
@@ -287,15 +316,15 @@ const BUTTON_GAP: f32 = 6.0;
 
 /// Two buttons of the same size, one below the other, filling the strip. One
 /// without a message is dimmed.
-fn mute_solo<'a>(buttons: [Option<(&'a str, bool, Option<InterfaceMessage>)>; 2]) -> Element<'a, InterfaceMessage> {
+fn mute_solo<'a>(buttons: [Option<(&'a str, bool, Option<InterfaceMessage>)>; 2], off: Color) -> Element<'a, InterfaceMessage> {
     let looks = [(style::MUTE_RED, style::WHITE), (style::SOLO_YELLOW, style::BLACK)];
     let mut column = Column::new().spacing(BUTTON_GAP).padding([0, 7]).width(Fill);
     for (item, (color, text_color)) in buttons.into_iter().zip(looks) {
         column = column.push(item.map(|(label, on, message)| {
             let look = match (on, &message) {
                 (true, _) => (color, text_color),
-                (false, Some(_)) => (BUTTON_OFF, style::WHITE),
-                (false, None) => (BUTTON_OFF, style::STRIP_DARK),
+                (false, Some(_)) => (off, style::WHITE),
+                (false, None) => (off, style::STRIP_DARK),
             };
             strip_button(label, message, look)
         }));
@@ -303,7 +332,11 @@ fn mute_solo<'a>(buttons: [Option<(&'a str, bool, Option<InterfaceMessage>)>; 2]
     column.into()
 }
 
+/// A button that is off is a lighter shade of what it stands on; on the grey
+/// channels a dark one.
 const BUTTON_OFF: Color = Color::from_rgb8(0x55, 0x55, 0x55);
+const BUTTON_ON_BLUE: Color = Color::from_rgb8(0x30, 0x54, 0xA6);
+const BUTTON_ON_DARK: Color = Color::from_rgb8(0x36, 0x38, 0x40);
 
 fn strip_button<'a>(
     label: impl text::IntoFragment<'a>,
@@ -325,7 +358,7 @@ fn tap_button(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
     let works = controller.fx_slots[1].preset < 12;
     let color = if works { style::WHITE } else { style::STRIP_DARK };
     let label = format!("TAP \u{00B7} {} BPM", controller.extras.global.fx_tempo);
-    let tap = strip_button(label, works.then_some(InterfaceMessage::TapTempo), (BUTTON_OFF, color));
+    let tap = strip_button(label, works.then_some(InterfaceMessage::TapTempo), (BUTTON_ON_DARK, color));
     let tap = hint(tap, t("Tap repeatedly to set FX2 tempo.\nOnly works with delay/echo presets (1-12)."));
     container(tap).padding([0, 7]).width(Fill).into()
 }
@@ -350,7 +383,7 @@ pub fn phones_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
             mute_solo([
                 Some(("MUTE", muted, when(Extra::PhonesMute))),
                 Some(("SOLO", phones_solo(controller), when(Extra::PhonesSolo))),
-            ]),
+            ], BUTTON_ON_DARK),
             t("SOLO mutes MAIN, MON1 and MON2, so that only the headphones play."),
         )
     }))
@@ -366,8 +399,52 @@ pub fn phones_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
     .into()
 }
 
+/// One of the other outputs, next to MAIN.
+fn output_strip(controller: &FLOW8Controller, target: MixTarget, width: f32) -> Element<'_, InterfaceMessage> {
+    let bus = &controller.buses[target.bus_index() as usize];
+    let output = output_for_bus(bus.index);
+    let level = controller.level(output, output);
+    let fx = matches!(target, MixTarget::Fx1 | MixTarget::Fx2);
+    let (background, color) = if fx { (style::FX_PURPLE_DARK, style::FX_PURPLE) } else { (style::MON_GREEN_DARK, style::MON_GREEN) };
+    let mut face = column![icon(if fx { Icon::Fx } else { Icon::Speaker }, 46.0, 30.0, color)].spacing(10).align_x(Center);
+    if fx {
+        let name = controller.fx_slots[(bus.index - 3) as usize].preset_info().name;
+        face = face.push(text(name).size(12).font(BOLD).color(style::WHITE).align_x(Center));
+    }
+    let top = button(container(face).center(Fill))
+        .on_press(InterfaceMessage::NavigateTo(Page::Bus(bus.index)))
+        .width(Fill)
+        .height(Length::Fixed(STRIP_HEADER_BAND + STRIP_HEADER_AREA))
+        .padding(0)
+        .style(style::square(background, style::WHITE));
+
+    let beside = target.bus_index() as usize - 1;
+    let meters = (vec![controller.meters.beside_main[beside]], controller.meters.beside_dynamics(beside));
+    let level_fader = fader(level, fader_message(output, output), shown_level(controller, level), color, style::WHITE, meters);
+    let body = column![container(with_dot(level_fader, bus.bus_strip.level_synced))
+        .height(Fill)
+        .padding(iced::Padding { top: 12.0, bottom: 0.0, left: 7.0, right: 7.0 })]
+    .push(controller.extras.prefs.show_mute.then(|| {
+        let when = |message| can_edit(controller).then_some(InterfaceMessage::Extra(message));
+        let solo = (!fx).then(|| ("SOLO", bus.is_soloed, when(Extra::OutputSolo(bus.index))));
+        column![mute_solo([Some(("MUTE", bus.is_muted, when(Extra::OutputMute(bus.index)))), solo], BUTTON_ON_DARK)]
+            // The faders of the effects end where the others do.
+            .push(fx.then(|| Space::new().height(BUTTON_HEIGHT + BUTTON_GAP)))
+    }))
+    .align_x(Center)
+    .spacing(6)
+    .padding(iced::Padding { bottom: 8.0, ..iced::Padding::ZERO });
+    row![
+        container(Space::new().width(2).height(Fill)).style(style::bg(style::APP_BG)),
+        column![top, container(body).width(Fill).height(Fill).style(style::bg(style::MASTER_BG))].width(Fill),
+    ]
+    .width(Length::Fixed(width))
+    .height(Fill)
+    .into()
+}
+
 /// The selected bus output on the right side (shared with the stage view).
-pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
+pub fn master_column(controller: &FLOW8Controller, width: f32) -> Element<'_, InterfaceMessage> {
     let target = controller.mix_target;
     let bus = &controller.buses[target.bus_index() as usize];
     let (bus_idx, bus_id) = (bus.index, bus.id);
@@ -398,7 +475,22 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
         .center_y(Fill)
         .into(),
         MixTarget::Mon1 | MixTarget::Mon2 => logo(Icon::Speaker, 72.0, style::MON_GREEN_DARK, style::MON_GREEN).into(),
-        MixTarget::Fx1 | MixTarget::Fx2 => logo(Icon::Fx, 52.0, style::FX_PURPLE_DARK, style::FX_PURPLE).into(),
+        MixTarget::Fx1 | MixTarget::Fx2 => {
+            let name = controller.fx_slots[(bus_idx - 3) as usize].preset_info().name;
+            let face = column![
+                icon(Icon::Fx, 80.0, 40.0, style::FX_PURPLE),
+                text(name.to_uppercase()).size(18).font(BOLD).color(style::WHITE).wrapping(text::Wrapping::None),
+            ]
+            .spacing(12)
+            .align_x(Center);
+            button(container(face).center(Fill))
+                .on_press(InterfaceMessage::NavigateTo(Page::Bus(bus_idx)))
+                .width(Fill)
+                .height(Fill)
+                .padding(0)
+                .style(style::square(style::FX_PURPLE_DARK, style::WHITE))
+                .into()
+        }
     };
     let top = container(top)
         .width(Fill)
@@ -428,7 +520,7 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
             let when = |message| can_edit(controller).then_some(InterfaceMessage::Extra(message));
             // The effects can only be muted.
             let solo = bus.has_limiter().then(|| ("SOLO", bus.is_soloed, when(Extra::OutputSolo(bus_idx))));
-            mute_solo([Some(("MUTE", bus.is_muted, when(Extra::OutputMute(bus_idx)))), solo])
+            mute_solo([Some(("MUTE", bus.is_muted, when(Extra::OutputMute(bus_idx)))), solo], BUTTON_ON_DARK)
         }))
         .push((controller.extras.prefs.show_mute && target == MixTarget::Fx2).then(|| tap_button(controller)))
         .align_x(Center)
@@ -439,7 +531,7 @@ pub fn master_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
         top,
         container(body).width(Fill).height(Fill).style(style::bg(style::MASTER_BG))
     ]
-    .width(Length::Fixed(MASTER_WIDTH))
+    .width(Length::Fixed(width))
     .height(Fill)
     .into()
 }
