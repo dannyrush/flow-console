@@ -91,6 +91,10 @@ pub struct FLOW8Controller {
     pub tray_failed: bool,
     /// The window is closed and only the tray icon is left.
     pub in_tray: bool,
+    pub main_window: Option<iced::window::Id>,
+    /// The fader above the tray icon and when it opened.
+    pub tray_fader: Option<(iced::window::Id, std::time::Instant)>,
+    pub tray_fader_closed: Option<std::time::Instant>,
     /// The window has a new size that is not saved yet, since then.
     pub window_resized: Option<std::time::Instant>,
     pub window_icons_set: bool,
@@ -232,6 +236,9 @@ impl FLOW8Controller {
             tray: None,
             tray_failed: false,
             in_tray: false,
+            main_window: None,
+            tray_fader: None,
+            tray_fader_closed: None,
             window_resized: None,
             window_icons_set: false,
             demo_mode: false,

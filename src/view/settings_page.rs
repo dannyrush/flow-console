@@ -1,37 +1,37 @@
-use super::form::{action, choice, input_style, labelled, offline_hint, section};
+use super::form::{action, choice, input_style, labelled, offline_hint, options, section};
 use crate::lang::{t, tf};
 use crate::extras::{can_edit, Confirm, Extra, Pref};
 use crate::logger;
 use crate::lang::Lang;
 use crate::updates::{show, State};
 use super::style;
-use crate::service::{ble::BleStatus, ble_protocol::tag};
+use super::tray_fader::{channel_name, mixes, source_name, Target, CHANNELS, HEIGHTS, HEIGHT_STEP};
+use crate::service::{ble::BleStatus, ble_protocol::{tag, OUT_PHONES}};
 use crate::model::{
     flow8::FLOW8Controller,
     message::InterfaceMessage,
 };
 use iced::{
-    widget::{button, column, container, row, scrollable, text, text_input, Column, Space},
+    widget::{button, container, row, scrollable, slider, text, text_input, Column, Space},
     Center, Element, Fill, Length,
 };
 
 const VISIBLE_ENTRIES: usize = 200;
 
+/// Settings kept in the mixer.
 pub fn view_settings(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
-    let content = column![
-        mixer_section(controller),
-        program_section(controller),
-        about_section(controller),
-        log_section(controller),
-    ]
-    .spacing(16)
-    .width(Fill)
-    .padding([0, 10]);
-
-    scrollable(content).height(Fill).into()
+    page(vec![mixer_section(controller)])
 }
 
-/// Settings kept in the mixer.
+/// Everything about this program.
+pub fn view_program(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
+    page(vec![program_section(controller), window_section(controller), about_section(controller), log_section(controller)])
+}
+
+fn page(sections: Vec<Element<'_, InterfaceMessage>>) -> Element<'_, InterfaceMessage> {
+    scrollable(Column::with_children(sections).spacing(16).width(Fill).padding([0, 10])).height(Fill).into()
+}
+
 fn mixer_section(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
     let e = &controller.extras;
     let g = &e.global;
@@ -70,15 +70,16 @@ fn mixer_section(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> 
     section(t("MIXER"), rows)
 }
 
+fn switch<'a>(label: &'a str, which: Pref, value: bool, off: &'a str, on: &'a str) -> Element<'a, InterfaceMessage> {
+    let message = |v: bool| (v != value).then_some(InterfaceMessage::Extra(Extra::Toggle(which)));
+    choice(label, [(off, !value, message(false)), (on, value, message(true))])
+}
+
 /// How this program behaves.
 fn program_section(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
     let p = &controller.extras.prefs;
-    let switch = |label, which: Pref, value: bool, off, on| {
-        let message = |v: bool| (v != value).then_some(InterfaceMessage::Extra(Extra::Toggle(which)));
-        choice(label, [(off, !value, message(false)), (on, value, message(true))])
-    };
     let languages = Lang::ALL.map(|l| (l.name(), p.language == l, (p.language != l).then_some(InterfaceMessage::Extra(Extra::Language(l)))));
-    let mut rows = vec![
+    let rows = vec![
         choice(t("Language"), languages),
         switch(t("Mixer and app layers"), Pref::LayerLink, p.layer_link, t("INDEPENDENT"), t("LAYERS FOLLOW")),
         switch(t("Show decibels"), Pref::Decibel, p.show_decibel, t("OFF"), t("ON")),
@@ -86,14 +87,47 @@ fn program_section(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage
         switch(t("Finer sliders"), Pref::FinerSliders, p.finer_sliders, t("OFF"), t("ON")),
         switch(t("Full parametric EQ"), Pref::Parametric, p.full_parametric, t("OFF"), t("ON")),
         switch(t("Turning knobs"), Pref::CircularKnobs, p.circular_knobs, t("UP / DOWN"), t("CIRCULAR")),
-        switch(t("Closing the window"), Pref::CloseToTray, p.close_to_tray, t("EXITS"), t("HIDES TO TRAY")),
         switch(t("Look for new versions"), Pref::Updates, p.look_for_updates, t("OFF"), t("ONCE A DAY")),
         switch(t("Keep the screen on"), Pref::AlwaysOn, p.always_on, t("OFF"), t("ON")),
     ];
+    section(t("PROGRAM"), rows)
+}
+
+/// The window, the icon next to the clock and its faders.
+fn window_section(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
+    let p = &controller.extras.prefs;
+    let mut rows = vec![switch(t("Closing the window"), Pref::CloseToTray, p.close_to_tray, t("EXITS"), t("HIDES TO TRAY"))];
     if cfg!(windows) {
         rows.push(switch(t("Start with Windows"), Pref::Autostart, controller.extras.autostart, t("OFF"), t("IN THE TRAY")));
+        rows.push(switch(t("Click on the tray icon"), Pref::TrayFader, p.tray_fader, t("OPENS THE PROGRAM"), t("SHOWS FADERS")));
+        if p.tray_fader {
+            rows.extend(tray_fader_rows(controller));
+        }
     }
-    section(t("PROGRAM"), rows)
+    section(t("WINDOW AND TRAY ICON"), rows)
+}
+
+fn tray_fader_rows(controller: &FLOW8Controller) -> Vec<Element<'_, InterfaceMessage>> {
+    let p = &controller.extras.prefs;
+    let height = slider(HEIGHTS, p.tray_height, |v| InterfaceMessage::Extra(Extra::TrayHeight(v))).step(HEIGHT_STEP).width(Fill);
+    let height = row![height, text(format!("{} px", p.tray_height)).size(14).font(style::BOLD).color(style::WHITE).width(60)]
+        .spacing(12)
+        .align_y(Center);
+    let pick = |target: Target| {
+        let on = p.tray_faders.contains(&target);
+        let last = on && p.tray_faders.len() == 1;
+        (source_name(target.1), on, (!last).then_some(InterfaceMessage::Extra(Extra::TrayPick(target))))
+    };
+    let hint = t("Pick any number of faders: the volume of an output, or how loud a channel is in MAIN, a monitor or an effect.");
+    let (_, phones, change) = pick((OUT_PHONES, OUT_PHONES));
+    let mut rows = vec![
+        labelled(t("Height of these faders"), container(height).max_width(460)),
+        text(hint).size(13).color(style::SOFT_TEXT).into(),
+        labelled(t("Volume of the outputs"), options(mixes().map(|id| pick((id, id))))),
+        choice(t("PHONES"), [(t("OFF"), !phones, change.clone().filter(|_| phones)), (t("ON"), phones, change.filter(|_| !phones))]),
+    ];
+    rows.extend(CHANNELS.map(|ch| labelled(channel_name(controller, ch), options(mixes().map(|mix| pick((ch, mix)))))));
+    rows
 }
 
 /// Small text that opens a page in the browser.

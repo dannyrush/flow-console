@@ -14,7 +14,7 @@ mod view;
 use view::{
     bus_page::view_bus, channel_page::view_channel,
     eq_page::view_eq, fx_page::view_fx, inputs_page::view_inputs, mixer_page::view_mixer, routing_page::view_routing, sends_page::view_sends,
-    settings_page::view_settings, setup_page::view_setup, snapshots_page::view_snapshots,
+    settings_page::{view_program, view_settings}, setup_page::view_setup, snapshots_page::view_snapshots,
     stage_page::view_stage, style, top_bar::view_top_bar,
 };
 use image::load_from_memory;
@@ -261,6 +261,7 @@ fn demo_start_page() -> Page {
         "channel" => Page::Channel(n.min(6)),
         "bus" => Page::Bus(n.min(4)),
         "settings" => Page::Settings,
+        "program" => Page::Program,
         "snapshots" => Page::Snapshots,
         "routing" => Page::Routing,
         "inputs" => Page::Inputs,
@@ -271,7 +272,7 @@ fn demo_start_page() -> Page {
     }
 }
 
-fn theme(_: &FLOW8Controller) -> Theme {
+fn theme(_: &FLOW8Controller, _: window::Id) -> Theme {
     style::FLOW_THEME.clone()
 }
 
@@ -317,26 +318,36 @@ fn main() -> iced::Result {
     let image = load_from_memory(ICON).unwrap();
     let icon = window::icon::from_rgba(image.as_bytes().to_vec(), image.width(), image.height()).unwrap();
 
-    iced::application(boot, update_program, view)
-        .title(move |_: &FLOW8Controller| title.to_string())
+    let main_window = window::Settings {
+        size: initial_window_size(left.window, screen),
+        // A window that starts hidden is maximized when it is shown.
+        maximized: left.maximized && !start_hidden(),
+        min_size: Some(Size::new(MIN_WIDTH, MIN_HEIGHT)),
+        resizable: true,
+        visible: !start_hidden(),
+        icon: Some(icon),
+        position: window::Position::Centered,
+        // Decided in `update_program`: to the tray or the end.
+        exit_on_close_request: false,
+        ..Default::default()
+    };
+    // A daemon can have two windows: the program and the fader above the tray.
+    let start = move || {
+        let mut controller = boot();
+        let (id, open) = window::open(main_window.clone());
+        controller.main_window = Some(id);
+        (controller, open.map(InterfaceMessage::WindowOpened))
+    };
+    iced::daemon(start, update_program, view)
+        .title(move |c: &FLOW8Controller, id| {
+            // The other name keeps the two apart for `tray`.
+            if c.main_window == Some(id) { title.to_string() } else { format!("{title}: fader") }
+        })
         .theme(theme)
         .style(|_, _| iced::theme::Style { background_color: style::APP_BG, text_color: style::WHITE })
         .subscription(subscription)
         .antialiasing(true)
         .default_font(style::REGULAR)
-        .window(window::Settings {
-            size: initial_window_size(left.window, screen),
-            // A window that starts hidden is maximized when it is shown.
-            maximized: left.maximized && !start_hidden(),
-            min_size: Some(Size::new(MIN_WIDTH, MIN_HEIGHT)),
-            resizable: true,
-            visible: !start_hidden(),
-            icon: Some(icon),
-            position: window::Position::Centered,
-            // Decided in `update_program`: to the tray or the end.
-            exit_on_close_request: false,
-            ..Default::default()
-        })
         .run()
 }
 
@@ -388,8 +399,9 @@ fn try_connect_flow8(controller: &mut FLOW8Controller) {
 
 fn subscription(controller: &FLOW8Controller) -> Subscription<InterfaceMessage> {
     let live = controller.ble_status == ble::BleStatus::Connected;
-    let period = if controller.in_tray {
-        100
+    let period = if controller.in_tray && controller.tray_fader.is_none() {
+        // A click on the icon should not take long.
+        if controller.extras.prefs.tray_fader { 50 } else { 100 }
     } else if controller.demo_mode {
         80
     } else if live {
@@ -401,12 +413,84 @@ fn subscription(controller: &FLOW8Controller) -> Subscription<InterfaceMessage> 
         iced::time::every(std::time::Duration::from_millis(period)).map(|_| InterfaceMessage::Tick),
         window::close_requests().map(InterfaceMessage::CloseRequested),
         window::resize_events().map(|(id, size)| InterfaceMessage::WindowResized(id, size)),
+        iced::event::listen_with(left_window),
+    ])
+}
+
+fn left_window(event: iced::Event, _: iced::event::Status, id: window::Id) -> Option<InterfaceMessage> {
+    use iced::keyboard::{key::Named, Event as Keyboard, Key};
+    match event {
+        iced::Event::Window(window::Event::Unfocused) => Some(InterfaceMessage::WindowLeft(id)),
+        iced::Event::Keyboard(Keyboard::KeyPressed { key: Key::Named(Named::Escape), .. }) => Some(InterfaceMessage::WindowLeft(id)),
+        _ => None,
+    }
+}
+
+/// Windows moves the focus around while the fader opens.
+const FADER_SETTLES: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// A click on the tray icon: opens the fader, or the program where there can
+/// be none. The click that has just closed the fader does not open it again.
+fn tray_clicked(controller: &mut FLOW8Controller, anchor: tray::Anchor) -> Task<InterfaceMessage> {
+    if !controller.extras.prefs.tray_fader || controller.extras.locked {
+        return show_program(controller);
+    }
+    if controller.tray_fader.is_some() {
+        return close_tray_fader(controller);
+    }
+    if controller.tray_fader_closed.take().is_some_and(|t| t.elapsed() < FADER_SETTLES) {
+        return Task::none();
+    }
+    let prefs = &controller.extras.prefs;
+    let room = anchor.room();
+    let size = Size::new(view::tray_fader::width(prefs.tray_faders.len()).min(room.0), (prefs.tray_height as f32).min(room.1));
+    let (x, y) = anchor.place((size.width, size.height));
+    let (id, open) = window::open(window::Settings {
+        size,
+        position: window::Position::Specific(iced::Point::new(x, y)),
+        resizable: false,
+        decorations: false,
+        level: window::Level::AlwaysOnTop,
+        exit_on_close_request: false,
+        #[cfg(windows)]
+        platform_specific: window::settings::PlatformSpecific {
+            skip_taskbar: true,
+            undecorated_shadow: true,
+            corner_preference: window::settings::platform::CornerPreference::Round,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    controller.tray_fader = Some((id, std::time::Instant::now()));
+    open.map(InterfaceMessage::WindowOpened)
+}
+
+fn close_tray_fader(controller: &mut FLOW8Controller) -> Task<InterfaceMessage> {
+    let Some((id, _)) = controller.tray_fader.take() else { return Task::none() };
+    controller.tray_fader_closed = Some(std::time::Instant::now());
+    window::close(id)
+}
+
+fn show_program(controller: &mut FLOW8Controller) -> Task<InterfaceMessage> {
+    let Some(id) = controller.main_window else { return Task::none() };
+    let fader = close_tray_fader(controller);
+    controller.in_tray = false;
+    let maximize = if controller.extras.prefs.maximized { window::maximize(id, true) } else { Task::none() };
+    Task::batch([
+        fader,
+        window::set_mode(id, window::Mode::Windowed),
+        window::minimize(id, false),
+        maximize,
+        window::gain_focus(id),
     ])
 }
 
 /// Handles the window and the tray icon; everything else goes to `update`.
 fn update_program(controller: &mut FLOW8Controller, message: InterfaceMessage) -> Task<InterfaceMessage> {
     match message {
+        InterfaceMessage::CloseRequested(id) | InterfaceMessage::WindowResized(id, _) if controller.main_window != Some(id) => {
+            if matches!(message, InterfaceMessage::CloseRequested(_)) { close_tray_fader(controller) } else { Task::none() }
+        }
         InterfaceMessage::CloseRequested(id) if controller.tray.is_some() => {
             log!("[APP] Window hidden, still running in the tray");
             save_window(controller);
@@ -421,17 +505,12 @@ fn update_program(controller: &mut FLOW8Controller, message: InterfaceMessage) -
             window_size(controller, size, maximized);
             Task::none()
         }
-        InterfaceMessage::ShowWindow(Some(id)) => {
-            controller.in_tray = false;
-            let maximize = if controller.extras.prefs.maximized { window::maximize(id, true) } else { Task::none() };
-            Task::batch([
-                window::set_mode(id, window::Mode::Windowed),
-                window::minimize(id, false),
-                maximize,
-                window::gain_focus(id),
-            ])
-        }
-        InterfaceMessage::ShowWindow(None) => Task::none(),
+        InterfaceMessage::WindowOpened(id) if controller.main_window != Some(id) => window::gain_focus(id),
+        InterfaceMessage::WindowOpened(_) => Task::none(),
+        InterfaceMessage::WindowLeft(id) => match controller.tray_fader {
+            Some((fader, opened)) if fader == id && opened.elapsed() > FADER_SETTLES => close_tray_fader(controller),
+            _ => Task::none(),
+        },
         message => {
             let tick = matches!(message, InterfaceMessage::Tick);
             let typing = matches!(message, InterfaceMessage::Extra(extras::Extra::NameOpen(_)));
@@ -495,14 +574,23 @@ fn tray_tick(controller: &mut FLOW8Controller) -> Task<InterfaceMessage> {
     }
     // Never without both the window and the icon.
     if controller.in_tray && controller.tray.is_none() {
-        return window::latest().map(InterfaceMessage::ShowWindow);
+        return show_program(controller);
     }
     let events = controller.tray.as_ref().map(Tray::events).unwrap_or_default();
     if events.contains(&TrayEvent::Exit) {
         return exit_program(controller);
     }
     if events.contains(&TrayEvent::Open) {
-        return window::latest().map(InterfaceMessage::ShowWindow);
+        return show_program(controller);
+    }
+    for event in events {
+        if let TrayEvent::Click(anchor) = event {
+            return tray_clicked(controller, anchor);
+        }
+    }
+    // When it never got the focus, nothing tells that the user went elsewhere.
+    if controller.tray_fader.is_some_and(|(_, opened)| opened.elapsed() > FADER_SETTLES) && !tray::in_front() {
+        return close_tray_fader(controller);
     }
     Task::none()
 }
@@ -568,7 +656,10 @@ fn move_fader(controller: &mut FLOW8Controller, source: u8, output: u8, level: u
     update_interface(controller, message);
 }
 
-fn view(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
+fn view(controller: &FLOW8Controller, id: window::Id) -> Element<'_, InterfaceMessage> {
+    if controller.tray_fader.is_some_and(|(fader, _)| fader == id) {
+        return view::tray_fader::view_tray_fader(controller);
+    }
     // Until the Bluetooth link is up (and paired), show the connection
     // screen instead of a mixer that would not reflect the real state.
     if !controller.demo_mode && !controller.ble_gate_passed {
@@ -587,6 +678,7 @@ fn view(controller: &FLOW8Controller) -> Element<'_, InterfaceMessage> {
         Page::Channel(ch) => view_channel(controller, ch),
         Page::Bus(idx) => view_bus(controller, idx),
         Page::Settings => view_setup(controller, view_settings(controller)),
+        Page::Program => view_setup(controller, view_program(controller)),
         Page::Eq => view_setup(controller, scrollable(view_eq(controller)).height(Fill).into()),
         Page::Sends => view_setup(controller, scrollable(view_sends(controller)).height(Fill).into()),
         Page::Routing => view_setup(controller, view_routing(controller)),
@@ -650,7 +742,7 @@ fn update_interface(controller: &mut FLOW8Controller, message: InterfaceMessage)
         }
         InterfaceMessage::Extra(message) => extras::update(controller, message),
         // Handled in `update_program`.
-        InterfaceMessage::CloseRequested(_) | InterfaceMessage::ShowWindow(_) => {}
+        InterfaceMessage::CloseRequested(_) | InterfaceMessage::WindowLeft(_) | InterfaceMessage::WindowOpened(_) => {}
         InterfaceMessage::WindowResized(..) | InterfaceMessage::WindowSize(..) => {}
         InterfaceMessage::SelectMixTarget(target) => {
             controller.mix_target = target;
@@ -953,6 +1045,41 @@ mod tests {
         update(&mut controller, InterfaceMessage::ResetMixer);
         assert!(controller.snapshot_resync_at.is_some());
         assert!(controller.reset_armed_at.is_none());
+    }
+
+    #[test]
+    fn a_click_on_the_tray_icon_opens_and_closes_the_fader() {
+        let anchor = tray::Anchor { icon: (1600, 1060), area: [0, 0, 1920, 1040], dpi: 96 };
+        let mut c = FLOW8Controller::new();
+        c.main_window = Some(window::Id::unique());
+        c.in_tray = true;
+        // Unless it is wanted, the program opens.
+        let _ = tray_clicked(&mut c, anchor);
+        assert!(!c.in_tray && c.tray_fader.is_none());
+        c.in_tray = true;
+        c.extras.prefs.tray_fader = true;
+        let _ = tray_clicked(&mut c, anchor);
+        let (id, _) = c.tray_fader.unwrap();
+        // The focus still moves around at first.
+        let _ = update_program(&mut c, InterfaceMessage::WindowLeft(id));
+        assert!(c.tray_fader.is_some() && c.in_tray);
+        c.tray_fader = Some((id, std::time::Instant::now() - 2 * FADER_SETTLES));
+        let _ = update_program(&mut c, InterfaceMessage::WindowLeft(id));
+        assert!(c.tray_fader.is_none());
+        // The same click ends on the icon.
+        let _ = tray_clicked(&mut c, anchor);
+        assert!(c.tray_fader.is_none());
+        let _ = tray_clicked(&mut c, anchor);
+        assert!(c.tray_fader.is_some());
+        // Two clicks open the program in its place.
+        let _ = show_program(&mut c);
+        assert!(c.tray_fader.is_none() && !c.in_tray);
+        // Nothing gets past the lock.
+        c.in_tray = true;
+        c.extras.locked = true;
+        c.tray_fader_closed = None;
+        let _ = tray_clicked(&mut c, anchor);
+        assert!(c.tray_fader.is_none() && !c.in_tray);
     }
 
     #[test]

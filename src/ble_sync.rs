@@ -263,8 +263,11 @@ fn choose_output_meter(controller: &mut FLOW8Controller) {
         Page::Bus(idx) => idx,
         _ => controller.mix_target.bus_index(),
     };
-    let output = output_for_bus(bus);
-    let all = controller.outputs_open();
+    // The fader above the tray icon may show any output; it takes the meters
+    // of all of them unless the program itself shows another one than MAIN.
+    let tray = controller.tray_fader.is_some() && (controller.in_tray || bus == 0);
+    let output = output_for_bus(if tray { 0 } else { bus });
+    let all = controller.outputs_open() || tray;
     let request = if all { proto::meter_request_all() } else { proto::meter_request(output) };
     if (output, all) != (controller.meter_output, controller.meter_all)
         && controller.ble_status == BleStatus::Connected

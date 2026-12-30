@@ -10,7 +10,10 @@ pub enum InterfaceMessage {
     WindowResized(iced::window::Id, iced::Size),
     /// The size of the window and whether it fills the screen.
     WindowSize(iced::Size, bool),
-    ShowWindow(Option<iced::window::Id>),
+    /// A window has lost the keyboard, or ESC was pressed in it.
+    WindowLeft(iced::window::Id),
+    /// A new window is there.
+    WindowOpened(iced::window::Id),
     SelectMixTarget(MixTarget),
     ToggleBle,
     SkipPairing,

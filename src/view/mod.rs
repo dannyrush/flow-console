@@ -18,4 +18,5 @@ pub mod snapshots_page;
 pub mod stage_page;
 pub mod style;
 pub mod top_bar;
+pub mod tray_fader;
 pub mod widgets;

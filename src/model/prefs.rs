@@ -1,5 +1,6 @@
 //! Preferences of this program, kept in a small file.
 
+use crate::view::tray_fader::Target;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,9 @@ pub const STAGE_GRID: StageLayout = [
     [0.125, 0.25], [0.375, 0.25], [0.625, 0.25], [0.875, 0.25],
     [0.25, 0.75], [0.5, 0.75], [0.75, 0.75],
 ];
+
+/// MAIN.
+const TRAY_FADER: Target = (crate::service::ble_protocol::OUT_MAIN, crate::service::ble_protocol::OUT_MAIN);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -33,6 +37,11 @@ pub struct Prefs {
     pub library_by_name: bool,
     /// Closing the window keeps the program running next to the clock.
     pub close_to_tray: bool,
+    /// A click on the tray icon shows faders instead of the program, and
+    /// which ones.
+    pub tray_fader: bool,
+    pub tray_faders: Vec<Target>,
+    pub tray_height: u16,
     /// Ask GitHub once a day whether a newer version exists.
     pub look_for_updates: bool,
     /// A mixer has been connected before, so pairing needs no explaining.
@@ -75,6 +84,9 @@ impl Default for Prefs {
             layer_link: false,
             library_by_name: false,
             close_to_tray: true,
+            tray_fader: false,
+            tray_faders: vec![TRAY_FADER],
+            tray_height: 380,
             look_for_updates: true,
             connected_before: false,
             window: None,
@@ -140,6 +152,12 @@ impl Prefs {
         };
         if prefs.stage_layout.iter().flatten().any(|v| !(0.0..=1.0).contains(v)) {
             prefs.stage_layout = STAGE_GRID;
+        }
+        use crate::view::tray_fader::{in_order, HEIGHTS};
+        prefs.tray_height = prefs.tray_height.clamp(*HEIGHTS.start(), *HEIGHTS.end());
+        prefs.tray_faders = in_order(&prefs.tray_faders);
+        if prefs.tray_faders.is_empty() {
+            prefs.tray_faders.push(TRAY_FADER);
         }
         prefs.file = Some(file);
         prefs

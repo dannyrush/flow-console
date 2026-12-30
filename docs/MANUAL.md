@@ -79,19 +79,21 @@ Click the gear.
 * **ROUTING**: sources for the headphones and monitor outputs, USB audio, and where the effects return to.
 * **CONFIGURE INPUTS**: which inputs are used, and starting presets for microphones and instruments. APPLY changes gain, low cut, EQ, compressor and pan. The condenser microphone preset switches on 48 V on inputs 1 and 2.
 * **STEREO PAIRS** on the same page couple inputs 1 + 2 and 3 + 4: what you change on one in this program also happens on the other. Faders keep their distance. Pan stays separate, and moves on the mixer itself are not coupled.
-* **PREFERENCES** has the language: English, Polish, German, Spanish or French.
 * **FX SETTINGS**, **EQ OVERVIEW**, **SENDS OVERVIEW**: all channels at a glance.
-* **PREFERENCES**: mixer name, foot switch, output levels, how this program behaves, and the log.
+* **MIXER SETTINGS**: mixer name, foot switch and output levels.
+* **PROGRAM**: language (English, Polish, German, Spanish or French), how this program looks and behaves, the window and the icon next to the clock, new versions, and the log.
 
 ## 7. Closing the program
 
 On Windows, closing the window hides the program next to the clock and it stays connected. Click the icon to bring the window back, or right-click it and choose **Exit** to quit. Windows may put the icon behind the **^** arrow.
 
-To make closing the window quit the program, set **Closing the window** to **EXITS** in PREFERENCES.
+To make closing the window quit the program, set **Closing the window** to **EXITS** in PROGRAM.
 
-**Start with Windows** in PREFERENCES starts the program after you sign in, with only the icon next to the clock. It connects to the mixer by itself.
+**Faders next to the clock:** with **Click on the tray icon** set to **SHOWS FADERS**, one click on the icon opens a small window with the faders you picked, like the volume of Windows. Pick any number of them: the volume of MAIN, MON1, MON2, FX1, FX2 or PHONES, or the level of a channel in one of these mixes, such as USB/BT in MON1. MUTE below a channel in MAIN mutes the channel everywhere; below a channel in a monitor or an effect it only takes the channel out of that mix. The height can be set too. When there are more faders than the screen is wide, scroll sideways. A click elsewhere, on the icon or ESC closes them. Two clicks open the program, and so does one click while the screen lock is on.
 
-**New versions:** once a day the program asks GitHub whether a newer release exists and shows a yellow bar with **DOWNLOAD** and **LATER**. It only opens the download page, it installs nothing by itself, and it sends nothing about you or your mixer. To stop it, set **Look for new versions** to **OFF** in PREFERENCES.
+**Start with Windows** in PROGRAM starts the program after you sign in, with only the icon next to the clock. It connects to the mixer by itself.
+
+**New versions:** once a day the program asks GitHub whether a newer release exists and shows a yellow bar with **DOWNLOAD** and **LATER**. It only opens the download page, it installs nothing by itself, and it sends nothing about you or your mixer. To stop it, set **Look for new versions** to **OFF** in PROGRAM.
 
 The program opens again with the size the window had, also when it filled the screen.
 
@@ -109,4 +111,4 @@ Turn PAIR APP on in the menu of the mixer. If the mixer was paired with this com
 Turn on Bluetooth on the computer and start the program again.
 
 **Something else**
-PREFERENCES → LOG has COPY and SAVE FILE. The log contains the name of your computer, so look through it before you post it anywhere. [Report a problem](https://github.com/dannyrush/flow-console/issues).
+PROGRAM → LOG has COPY and SAVE FILE. The log contains the name of your computer, so look through it before you post it anywhere. [Report a problem](https://github.com/dannyrush/flow-console/issues).

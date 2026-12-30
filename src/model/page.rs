@@ -20,13 +20,16 @@ pub enum Page {
     Fx,
     Eq,
     Sends,
+    /// Settings kept in the mixer.
     Settings,
+    /// Settings of this program.
+    Program,
 }
 
 impl Page {
     /// Pages listed in the setup side menu.
-    pub const SETUP_PAGES: [Page; 7] =
-        [Page::Snapshots, Page::Routing, Page::Inputs, Page::Fx, Page::Eq, Page::Sends, Page::Settings];
+    pub const SETUP_PAGES: [Page; 8] =
+        [Page::Snapshots, Page::Routing, Page::Inputs, Page::Fx, Page::Eq, Page::Sends, Page::Settings, Page::Program];
 
     pub fn is_setup_page(&self) -> bool {
         Self::SETUP_PAGES.contains(self)
@@ -46,7 +49,8 @@ impl fmt::Display for Page {
             Page::Fx => t("FX SETTINGS"),
             Page::Eq => t("EQ OVERVIEW"),
             Page::Sends => t("SENDS OVERVIEW"),
-            Page::Settings => t("PREFERENCES"),
+            Page::Settings => t("MIXER SETTINGS"),
+            Page::Program => t("PROGRAM"),
         };
         write!(f, "{}", text)
     }

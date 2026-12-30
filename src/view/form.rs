@@ -27,7 +27,7 @@ pub fn section<'a>(title: &'a str, rows: Vec<Element<'a, InterfaceMessage>>) -> 
     .into()
 }
 
-pub fn labelled<'a>(label: &'a str, control: impl Into<Element<'a, InterfaceMessage>>) -> Element<'a, InterfaceMessage> {
+pub fn labelled<'a>(label: impl text::IntoFragment<'a>, control: impl Into<Element<'a, InterfaceMessage>>) -> Element<'a, InterfaceMessage> {
     row![
         text(label).size(14).font(BOLD).color(style::WHITE).width(Length::Fixed(LABEL_WIDTH)),
         container(control).width(Fill)

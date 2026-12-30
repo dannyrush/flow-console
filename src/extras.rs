@@ -43,6 +43,7 @@ pub enum Pref {
     AlwaysOn,
     LayerLink,
     CloseToTray,
+    TrayFader,
     Autostart,
     Updates,
 }
@@ -87,6 +88,9 @@ pub enum Extra {
     EqAll(u8),
     /// The first band of an output becomes a low cut or a point again.
     LowCutMode(u8, bool),
+    /// Adds a fader to the ones above the tray icon, or takes it away.
+    TrayPick(crate::view::tray_fader::Target),
+    TrayHeight(u16),
     PresetsOpen(bool),
     PresetPick(String),
     PresetName(String),
@@ -613,6 +617,23 @@ pub fn update(c: &mut FLOW8Controller, message: Extra) {
             c.extras.prefs.save();
         }
         Extra::LowCutMode(bus, on) => low_cut_mode(c, bus, on),
+        Extra::TrayHeight(height) => {
+            c.extras.prefs.tray_height = height;
+            c.extras.prefs.save();
+        }
+        Extra::TrayPick(target) => {
+            let prefs = &mut c.extras.prefs;
+            let mut faders = prefs.tray_faders.clone();
+            match faders.iter().position(|f| *f == target) {
+                Some(at) => drop(faders.remove(at)),
+                None => faders.push(target),
+            }
+            // One always stays.
+            if !faders.is_empty() {
+                prefs.tray_faders = crate::view::tray_fader::in_order(&faders);
+                prefs.save();
+            }
+        }
         Extra::PresetsOpen(on) => {
             c.extras.presets_open = on;
             c.extras.preset_notice = None;
@@ -1167,6 +1188,7 @@ fn toggle(c: &mut FLOW8Controller, which: Pref) {
         Pref::AlwaysOn => &mut p.always_on,
         Pref::LayerLink => &mut p.layer_link,
         Pref::CloseToTray => &mut p.close_to_tray,
+        Pref::TrayFader => &mut p.tray_fader,
         Pref::Updates => &mut p.look_for_updates,
         Pref::Autostart => return,
     };
@@ -1575,6 +1597,38 @@ mod tests {
 
     fn fader(source: u8, level: u8) -> InterfaceMessage {
         InterfaceMessage::Fader { source, output: proto::OUT_MAIN, level }
+    }
+
+    #[test]
+    fn faders_of_the_tray_icon_are_picked_one_by_one() {
+        let mut c = demo();
+        let mut pick = |source, output| {
+            update(&mut c, Extra::TrayPick((source, output)));
+            c.extras.prefs.tray_faders.clone()
+        };
+        let (main, mon2, phones) = (proto::OUT_MAIN, proto::OUT_MON2, proto::OUT_PHONES);
+        assert_eq!(pick(phones, phones), [(main, main), (phones, phones)]);
+        // The same channel in two mixes.
+        assert_eq!(pick(6, mon2), [(6, mon2), (main, main), (phones, phones)]);
+        assert_eq!(pick(6, main), [(6, main), (6, mon2), (main, main), (phones, phones)]);
+        // There is no such level in the mixer.
+        assert_eq!(pick(6, phones).len(), 4);
+        for (source, output) in [(main, main), (6, main), (6, mon2)] {
+            pick(source, output);
+        }
+        assert_eq!(pick(phones, phones), [(phones, phones)], "one always stays");
+    }
+
+    #[test]
+    fn a_channel_can_be_muted_in_one_monitor() {
+        let mut c = demo();
+        let mon = proto::OUT_MON1;
+        crate::update(&mut c, InterfaceMessage::Fader { source: 6, output: mon, level: 140 });
+        let main = c.level(6, proto::OUT_MAIN);
+        for expected in [0, 140] {
+            crate::update(&mut c, InterfaceMessage::Extra(Extra::SendMute(6, mon)));
+            assert_eq!((c.level(6, mon), c.level(6, proto::OUT_MAIN), c.channels[6].is_muted), (expected, main, false));
+        }
     }
 
     #[test]

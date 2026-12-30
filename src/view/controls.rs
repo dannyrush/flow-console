@@ -279,6 +279,8 @@ pub struct Fader<F> {
     dynamics: Dynamics,
     /// Clicks never move the cap, it only follows a drag or the wheel.
     steady: bool,
+    /// Its travel is that of a wider output next to it.
+    beside_output: bool,
     /// The level, written below the track.
     caption: String,
 }
@@ -306,6 +308,7 @@ where
         meters,
         dynamics,
         steady: false,
+        beside_output: false,
         caption,
     })
     .width(Length::Fill)
@@ -324,17 +327,18 @@ fn steady<F>(level: u8, on_change: F) -> Fader<F> {
         meters: Vec::new(),
         dynamics: Dynamics::default(),
         steady: true,
+        beside_output: true,
         caption: String::new(),
     }
 }
 
 /// Fader for the headphones: a click or double click must never make them
 /// suddenly loud.
-pub fn steady_fader<'a, M: 'a, F>(level: u8, caption: String, on_change: F) -> Element<'a, M>
+pub fn steady_fader<'a, M: 'a, F>(level: u8, caption: String, beside_output: bool, on_change: F) -> Element<'a, M>
 where
     F: Fn(u8) -> M + 'a,
 {
-    canvas::Canvas::new(Fader { caption, ..steady(level, on_change) }).width(Length::Fill).height(Length::Fill).into()
+    canvas::Canvas::new(Fader { caption, beside_output, ..steady(level, on_change) }).width(Length::Fill).height(Length::Fill).into()
 }
 
 struct FaderGeometry {
@@ -376,7 +380,7 @@ impl<F> Fader<F> {
         let (left, right) = if labels { (LABEL_ROOM, meter_x - REDUCTION_ROOM) } else { (0.0, meter_x - 4.0) };
         // The headphone fader has a smaller cap than the output next to it,
         // but the same travel, so that their scales line up.
-        let tallest = if self.steady { Size::new(46.0, (46.0 * 1.55f32).min(bounds.height * 0.22)) } else { cap };
+        let tallest = if self.beside_output { Size::new(46.0, (46.0 * 1.55f32).min(bounds.height * 0.22)) } else { cap };
         let margin = tallest.height / 2.0 + 2.0;
         FaderGeometry {
             track_x: (bounds.width / 2.0).min(right - half).max(left + half),
@@ -1236,6 +1240,7 @@ mod tests {
             meters: vec![None],
             dynamics: Dynamics::default(),
             steady: false,
+            beside_output: false,
             caption: String::new(),
         };
         let g = f.geometry(Size::new(120.0, 400.0));

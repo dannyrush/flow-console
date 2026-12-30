@@ -25,7 +25,7 @@ An unofficial desktop controller for the Behringer FLOW 8 mixer, working over Bl
 * **Touch screens**: several fingers at once, and a screen lock against accidental touches.
 * **Languages**: English, Polish, German, Spanish and French.
 * **Setup**: routing, input types and presets, foot switch, output levels, mixer name.
-* **System tray** (Windows): closing the window keeps the program running next to the clock. This can be switched off. The program can also start together with Windows.
+* **System tray** (Windows): closing the window keeps the program running next to the clock. This can be switched off. A click on the icon can show the faders you picked, like the volume of Windows. The program can also start together with Windows.
 
 ## Screenshots
 

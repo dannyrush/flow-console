@@ -119,7 +119,7 @@ fn pan_colors(target: MixTarget) -> (Color, Color) {
 }
 
 /// Colour of the line on the fader caps for the given bus.
-fn cap_color(target: MixTarget) -> Color {
+pub(super) fn cap_color(target: MixTarget) -> Color {
     match target {
         MixTarget::Main => style::BLACK,
         _ => tab_color(target),
@@ -159,7 +159,7 @@ fn unsynced_dot<'a>(synced: bool) -> Element<'a, InterfaceMessage> {
 }
 
 /// A fader with the dot of `unsynced_dot` in its lower left corner.
-fn with_dot(fader: Element<'_, InterfaceMessage>, synced: bool) -> Element<'_, InterfaceMessage> {
+pub(super) fn with_dot(fader: Element<'_, InterfaceMessage>, synced: bool) -> Element<'_, InterfaceMessage> {
     let mut layers = iced::widget::Stack::new().push(fader);
     if !synced {
         layers = layers.push(container(unsynced_dot(false)).align_bottom(Fill));
@@ -316,7 +316,7 @@ const BUTTON_GAP: f32 = 6.0;
 
 /// Two buttons of the same size, one below the other, filling the strip. One
 /// without a message is dimmed.
-fn mute_solo<'a>(buttons: [Option<(&'a str, bool, Option<InterfaceMessage>)>; 2], off: Color) -> Element<'a, InterfaceMessage> {
+pub(super) fn mute_solo<'a>(buttons: [Option<(&'a str, bool, Option<InterfaceMessage>)>; 2], off: Color) -> Element<'a, InterfaceMessage> {
     let looks = [(style::MUTE_RED, style::WHITE), (style::SOLO_YELLOW, style::BLACK)];
     let mut column = Column::new().spacing(BUTTON_GAP).padding([0, 7]).width(Fill);
     for (item, (color, text_color)) in buttons.into_iter().zip(looks) {
@@ -334,9 +334,9 @@ fn mute_solo<'a>(buttons: [Option<(&'a str, bool, Option<InterfaceMessage>)>; 2]
 
 /// A button that is off is a lighter shade of what it stands on; on the grey
 /// channels a dark one.
-const BUTTON_OFF: Color = Color::from_rgb8(0x55, 0x55, 0x55);
-const BUTTON_ON_BLUE: Color = Color::from_rgb8(0x30, 0x54, 0xA6);
-const BUTTON_ON_DARK: Color = Color::from_rgb8(0x36, 0x38, 0x40);
+pub(super) const BUTTON_OFF: Color = Color::from_rgb8(0x55, 0x55, 0x55);
+pub(super) const BUTTON_ON_BLUE: Color = Color::from_rgb8(0x30, 0x54, 0xA6);
+pub(super) const BUTTON_ON_DARK: Color = Color::from_rgb8(0x36, 0x38, 0x40);
 
 fn strip_button<'a>(
     label: impl text::IntoFragment<'a>,
@@ -372,7 +372,7 @@ pub fn phones_column(controller: &FLOW8Controller) -> Element<'_, InterfaceMessa
         .center_y(Length::Fixed(STRIP_HEADER_BAND + STRIP_HEADER_AREA))
         .style(style::bg(style::MASTER_HEADER_BG));
     let body = column![
-        container(steady_fader(known.unwrap_or(0), shown, |v| InterfaceMessage::Extra(Extra::Phones(v))))
+        container(steady_fader(known.unwrap_or(0), shown, true, |v| InterfaceMessage::Extra(Extra::Phones(v))))
             .height(Fill)
             .padding(iced::Padding { top: 12.0, bottom: 0.0, left: 6.0, right: 4.0 }),
     ]
